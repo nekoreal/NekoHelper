@@ -13,19 +13,37 @@ internal static class YouTubeMusicCatalog
     private const string AudioFormat = "bestaudio[ext=m4a][protocol=https]";
     private const string PreviewFormat = "worstaudio[acodec=opus][protocol=https]/worstaudio[ext=m4a][protocol=https]";
 
-    public static async Task<(CatalogTrack[] Tracks, bool HasMore)> SearchAsync(string query, int page, CancellationToken token)
+    public static async Task<CatalogTrack[]> SearchAsync(string query, CancellationToken token)
     {
-        int first = (page - 1) * MusicCatalog.PageSize + 1;
-        int last = Math.Min(first + MusicCatalog.PageSize, MaxResults);
+        var queries = MusicTrackMatch.QueryVariants(query);
+        if (queries.Length == 0)
+            return [];
+        var variants = await Task.WhenAll(queries.Select(async variant =>
+        {
+            try { return (Tracks: await SearchVariantAsync(variant, MaxResults / queries.Length, token), Error: (Exception?)null); }
+            catch (Exception error) when (error is IOException or JsonException or InvalidOperationException or OperationCanceledException && !token.IsCancellationRequested)
+            {
+                return (Tracks: Array.Empty<CatalogTrack>(), Error: error);
+            }
+        }));
+        token.ThrowIfCancellationRequested();
+        if (variants.All(attempt => attempt.Error is not null))
+            throw variants[0].Error!;
+        return MusicTrackMatch.RankOnline(variants.SelectMany(attempt => attempt.Tracks), query);
+    }
+
+    private static async Task<CatalogTrack[]> SearchVariantAsync(string query, int limit, CancellationToken token)
+    {
+        string hint = Regex.IsMatch(query, @"\p{IsCyrillic}") ? " музыка" : " music";
         using var json = new MemoryStream();
-        await RunAsync(["--flat-playlist", "--dump-single-json", "--playlist-start", first.ToString(),
-            "--playlist-end", last.ToString(), "--", $"ytsearch{last}:{query} music"], json, TimeSpan.FromSeconds(30), token);
+        await RunAsync(["--flat-playlist", "--dump-single-json", "--", $"ytsearch{limit}:{query}{hint}"],
+            json, TimeSpan.FromSeconds(30), token);
         json.Position = 0;
         using var result = await JsonDocument.ParseAsync(json, cancellationToken: token);
         var entries = result.RootElement.GetProperty("entries").EnumerateArray()
             .Where(item => item.ValueKind == JsonValueKind.Object).ToArray();
         var tracks = new List<CatalogTrack>();
-        foreach (var item in entries.Take(MusicCatalog.PageSize))
+        foreach (var item in entries)
         {
             string id = ReadText(item, "id");
             string title = ReadText(item, "title");
@@ -36,7 +54,7 @@ internal static class YouTubeMusicCatalog
             tracks.Add(new(title, ReadText(item, "uploader", "channel"), ".m4a", null,
                 new Uri($"https://www.youtube.com/watch?v={id}"), duration));
         }
-        return (tracks.ToArray(), entries.Length > MusicCatalog.PageSize);
+        return tracks.ToArray();
     }
 
     public static async Task<(Uri Address, long? Size)> ResolveStreamAsync(Uri source, CancellationToken token, bool alternate = false)

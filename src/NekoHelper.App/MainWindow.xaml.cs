@@ -59,8 +59,22 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         InitializeRecording();
+        InitializeReplay();
         InitializeCommandSteps();
         settings = settings with { AppCommands = settings.AppCommands?.Select(command =>
+        {
+            string? updated = command.BuiltInCommand switch
+            {
+                "включи трек" => "включи песню",
+                "включи музыку из папки" => "включи категорию",
+                _ => command.BuiltInCommand
+            };
+            return updated == command.BuiltInCommand ? command : command with
+            {
+                Name = command.Name == command.BuiltInCommand ? updated! : command.Name,
+                BuiltInCommand = updated
+            };
+        }).Select(command =>
             command.Responses is { Length: > 0 } ? command with {
                 Steps = [.. GetEditableSteps(command), new CommandStep(StepKind.Speak,
                     string.Join(Environment.NewLine, command.Responses))], Responses = null
@@ -82,7 +96,7 @@ public partial class MainWindow : Window
         };
         PreviewKeyDown += (_, args) =>
         {
-            if (args.Key == Key.F11 && !RequestShortcut.IsKeyboardFocused && !OverlayShortcut.IsKeyboardFocused)
+            if (args.Key == Key.F11 && Keyboard.FocusedElement is not TextBox { IsReadOnly: true })
             {
                 ToggleFullScreen(this, args);
                 args.Handled = true;
@@ -143,6 +157,7 @@ public partial class MainWindow : Window
         requestRegistered = RegisterShortcut(RequestHotkey, settings.Request);
         overlayRegistered = RegisterShortcut(OverlayHotkey, settings.Overlay);
         avatarRegistered = RegisterShortcut(AvatarHotkey, new Shortcut(Key.A, ModifierKeys.Control | ModifierKeys.Alt));
+        RegisterRecordingHotkeys();
         AvatarShortcutHint.Text = avatarRegistered ? "Ctrl+Alt+A — показать или скрыть аватар" : "Ctrl+Alt+A недоступно";
         UpdateShortcutLabels();
     }
@@ -413,24 +428,28 @@ public partial class MainWindow : Window
         MusicPlayer.Visibility = !settingsOpen && musicVisible ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void ChangeShortcut(object sender, KeyEventArgs e)
+    private static bool TryReadShortcut(KeyEventArgs e, out Shortcut candidate)
     {
         Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        candidate = new Shortcut(key, Keyboard.Modifiers);
         if (key is Key.Tab or Key.Escape)
-            return;
+            return false;
         e.Handled = true;
-        var candidate = new Shortcut(key, Keyboard.Modifiers);
         int virtualKey = KeyInterop.VirtualKeyFromKey(key);
-        bool functionKey = virtualKey is >= 0x70 and <= 0x7A;
-        if (key is Key.None or Key.LeftAlt or Key.RightAlt or Key.LeftCtrl or Key.RightCtrl
-            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin ||
-            virtualKey == 0 || (candidate.Modifiers == ModifierKeys.None && !functionKey))
+        return key is not (Key.None or Key.LeftAlt or Key.RightAlt or Key.LeftCtrl or Key.RightCtrl
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) &&
+            virtualKey != 0 && (candidate.Modifiers != ModifierKeys.None || virtualKey is >= 0x70 and <= 0x7B);
+    }
+
+    private void ChangeShortcut(object sender, KeyEventArgs e)
+    {
+        if (!TryReadShortcut(e, out var candidate))
             return;
 
         bool isRequest = ReferenceEquals(sender, RequestShortcut);
         var previous = isRequest ? settings.Request : settings.Overlay;
         var other = isRequest ? settings.Overlay : settings.Request;
-        if (candidate == other)
+        if (candidate == other || Enumerable.Range(RecordHotkey, 3).Any(id => candidate == RecordingShortcut(id)))
         {
             SettingsStatus.Text = "Это сочетание уже назначено другому действию.";
             return;
@@ -490,6 +509,13 @@ public partial class MainWindow : Window
         }
         if (message != HotkeyMessage)
             return IntPtr.Zero;
+        if (Keyboard.FocusedElement == RequestShortcut || Keyboard.FocusedElement == OverlayShortcut ||
+            Keyboard.FocusedElement == RecordingShortcutField || Keyboard.FocusedElement == ReplayToggleShortcutField ||
+            Keyboard.FocusedElement == ReplaySaveShortcutField)
+        {
+            handled = true;
+            return IntPtr.Zero;
+        }
 
         switch (wParam.ToInt32())
         {
@@ -506,6 +532,18 @@ public partial class MainWindow : Window
                 break;
             case AvatarHotkey:
                 ToggleAvatar();
+                handled = true;
+                break;
+            case RecordHotkey:
+                SetRecording(recording is null);
+                handled = true;
+                break;
+            case ReplayToggleHotkey:
+                SetReplay(replayCapture is null);
+                handled = true;
+                break;
+            case ReplaySaveHotkey:
+                _ = SaveReplayAsync("");
                 handled = true;
                 break;
         }
@@ -867,6 +905,11 @@ public partial class MainWindow : Window
             return await RunCommandStepsAsync(sequence.Command.Steps!, sequence.Argument);
         }
         command = ResolveMediaAlias(command, out AppCommand? mediaCommand);
+        if (TryRecordingCommand(command, out var recordingAction, out string recordingArgument))
+        {
+            onMatched(mediaCommand);
+            return await RunCommandStepAsync(recordingAction, recordingArgument, recordingArgument, showPlayer: false);
+        }
         if (TryVideoQuery(command, out string videoQuery))
         {
             onMatched(mediaCommand);
@@ -1618,9 +1661,10 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        scenarioLifetime.Cancel();
         if (recording is { } session)
             (recordingStop ??= session.StopAsync()).GetAwaiter().GetResult();
-        scenarioLifetime.Cancel();
+        CloseReplay();
         voiceGeneration++;
         listenTimeout.Stop();
         voice?.Dispose();
@@ -1636,6 +1680,8 @@ public partial class MainWindow : Window
             UnregisterHotKey(source.Handle, RequestHotkey);
             UnregisterHotKey(source.Handle, OverlayHotkey);
             UnregisterHotKey(source.Handle, AvatarHotkey);
+            foreach (int id in recordingHotkeys)
+                UnregisterHotKey(source.Handle, id);
             source.RemoveHook(HandleMessage);
         }
         request?.Close();

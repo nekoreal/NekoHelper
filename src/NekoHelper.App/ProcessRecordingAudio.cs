@@ -19,7 +19,7 @@ internal sealed class ProcessRecordingAudio : IDisposable
     public string Path { get; }
     public Task Completion { get; }
 
-    public ProcessRecordingAudio(Func<int[]> findProcesses)
+    public ProcessRecordingAudio(Func<Dictionary<int, float>> findProcesses)
     {
         string name = $"NekoHelper-Recording-{Guid.NewGuid():N}";
         Path = $@"\\.\pipe\{name}";
@@ -28,38 +28,38 @@ internal sealed class ProcessRecordingAudio : IDisposable
         Completion = Task.Run(() => CaptureAsync(findProcesses, stop.Token));
     }
 
-    private async Task CaptureAsync(Func<int[]> findProcesses, CancellationToken token)
+    private async Task CaptureAsync(Func<Dictionary<int, float>> findProcesses, CancellationToken token)
     {
         var inputs = new Dictionary<int, Input>();
         var pending = new Dictionary<int, Task<Input>>();
         var retryAfter = new Dictionary<int, long>();
-        var desired = new HashSet<int>();
-        Task<int[]>? scan = null;
+        var desired = new Dictionary<int, float>();
+        Task<Dictionary<int, float>>? scan = null;
         long nextScan = 0;
         try
         {
             await pipe.WaitForConnectionAsync(token).ConfigureAwait(false);
             var mixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels))
                 { ReadFully = true };
-            var output = new SampleToWaveProvider16(mixer);
-            byte[] packet = new byte[Format.AverageBytesPerSecond / 50];
+            var output = new SampleToWaveProvider(mixer);
+            byte[] packet = new byte[output.WaveFormat.AverageBytesPerSecond / 50];
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
                 long now = Environment.TickCount64;
                 if (scan is { IsCompleted: true })
                 {
-                    try { desired = (await scan.ConfigureAwait(false)).ToHashSet(); }
+                    try { desired = await scan.ConfigureAwait(false); }
                     catch (Exception error) when (error is COMException or InvalidOperationException or System.ComponentModel.Win32Exception)
                     {
                         Debug.WriteLine(error);
                     }
                     scan = null;
-                    foreach (int id in inputs.Keys.Where(id => !desired.Contains(id)).ToArray())
+                    foreach (int id in inputs.Keys.Where(id => !desired.ContainsKey(id)).ToArray())
                         RemoveInput(id);
-                    foreach (int id in retryAfter.Keys.Where(id => !desired.Contains(id)).ToArray())
+                    foreach (int id in retryAfter.Keys.Where(id => !desired.ContainsKey(id)).ToArray())
                         retryAfter.Remove(id);
-                    foreach (int id in desired)
+                    foreach (int id in desired.Keys)
                         if (!inputs.ContainsKey(id) && !pending.ContainsKey(id) && retryAfter.GetValueOrDefault(id) <= now)
                             pending.Add(id, Task.Run(() => Input.OpenAsync(id, token), token));
                 }
@@ -75,8 +75,9 @@ internal sealed class ProcessRecordingAudio : IDisposable
                     try
                     {
                         var input = await opening.ConfigureAwait(false);
-                        if (desired.Contains(id))
+                        if (desired.TryGetValue(id, out float gain))
                         {
+                            input.Samples.Volume = gain;
                             inputs.Add(id, input);
                             mixer.AddMixerInput(input.Samples);
                         }
@@ -144,12 +145,12 @@ internal sealed class ProcessRecordingAudio : IDisposable
             BufferDuration = TimeSpan.FromMilliseconds(250),
             DiscardOnBufferOverflow = true
         };
-        public ISampleProvider Samples { get; }
+        public VolumeSampleProvider Samples { get; }
 
         private Input(AudioClient client)
         {
             this.client = client;
-            Samples = buffer.ToSampleProvider();
+            Samples = new VolumeSampleProvider(buffer.ToSampleProvider());
         }
 
         public static async Task<Input> OpenAsync(int processId, CancellationToken token)

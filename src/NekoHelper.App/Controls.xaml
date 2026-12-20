@@ -103,6 +103,35 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <Style x:Key="NikaDropDownButton" TargetType="ToggleButton">
+    <Setter Property="Foreground" Value="#E8E9EC" />
+    <Setter Property="Background" Value="#282A31" />
+    <Setter Property="BorderBrush" Value="#4A4E59" />
+    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ToggleButton">
+          <Border x:Name="Surface" CornerRadius="8" BorderThickness="1"
+                  Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
+            <Grid>
+              <ContentPresenter Margin="9,4,28,4" VerticalAlignment="Center" />
+              <Path x:Name="Chevron" Data="M 0,0 L 4,4 L 8,0" Stroke="#C2CAD9" StrokeThickness="1.5"
+                    HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,11,0"
+                    RenderTransformOrigin="0.5,0.5" />
+            </Grid>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#363A45" /></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#A8B6CE" /></Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Surface" Property="BorderBrush" Value="#A8B6CE" />
+              <Setter TargetName="Chevron" Property="RenderTransform"><Setter.Value><RotateTransform Angle="180" /></Setter.Value></Setter>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style TargetType="ComboBox">
     <Setter Property="Foreground" Value="#E8E9EC" />
     <Setter Property="Background" Value="#282A31" />
@@ -116,25 +145,8 @@
           <Grid>
             <ToggleButton x:Name="Button" Focusable="False" ClickMode="Press"
                           IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
-                          Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
-              <ToggleButton.Template>
-                <ControlTemplate TargetType="ToggleButton">
-                  <Border x:Name="Surface" CornerRadius="8" BorderThickness="1"
-                          Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
-                    <Path x:Name="Chevron" Data="M 0,0 L 4,4 L 8,0" Stroke="#C2CAD9" StrokeThickness="1.5"
-                          HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,11,0"
-                          RenderTransformOrigin="0.5,0.5" />
-                  </Border>
-                  <ControlTemplate.Triggers>
-                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#363A45" /></Trigger>
-                    <Trigger Property="IsChecked" Value="True">
-                      <Setter TargetName="Surface" Property="BorderBrush" Value="#A8B6CE" />
-                      <Setter TargetName="Chevron" Property="RenderTransform"><Setter.Value><RotateTransform Angle="180" /></Setter.Value></Setter>
-                    </Trigger>
-                  </ControlTemplate.Triggers>
-                </ControlTemplate>
-              </ToggleButton.Template>
-            </ToggleButton>
+                          Style="{StaticResource NikaDropDownButton}"
+                          Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" />
             <ContentPresenter Content="{TemplateBinding SelectionBoxItem}"
                               ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                               ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"

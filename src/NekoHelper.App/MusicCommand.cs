@@ -26,16 +26,16 @@ internal readonly record struct MusicCommand(MusicAction Action, string Argument
         if (simple is not null)
             return simple;
 
-        foreach (string prefix in new[] { "включи трек ", "включи песню ", "поставь трек ", "поставь песню " })
-            if (CommandText.TryPhrase(input, prefix, out string track))
-                return new(MusicAction.Track, track.Trim(' ', '«', '»', '"'));
-        string[] categoryPrefixes = ["включи музыку из категории ", "включи музыку из папки ", "включи музыку ",
+        string[] categoryPrefixes = ["включи музыку из категории ", "включи музыку из папки ",
             "включи категорию ", "переключи музыку на ", "категория музыки "];
         foreach (string prefix in categoryPrefixes)
         {
             if (CommandText.TryPhrase(input, prefix, out string category))
                 return new(MusicAction.Category, category.Trim(' ', '«', '»', '"'));
         }
+        foreach (string prefix in new[] { "включи песню ", "включи музыку ", "включи трек ", "поставь трек ", "поставь песню " })
+            if (CommandText.TryPhrase(input, prefix, out string track))
+                return new(MusicAction.Track, track.Trim(' ', '«', '»', '"'));
         foreach (string prefix in new[] { "громкость музыки ", "громкость плеера ", "поставь громкость музыки на " })
         {
             if (CommandText.TryPhrase(input, prefix, out string volume))

@@ -14,6 +14,7 @@ internal sealed class RecordingAppSelection(bool enabledByDefault, IEnumerable<s
 internal sealed record RecordingApplication(string Name, int[] ProcessIds)
 {
     public bool Enabled { get; set; }
+    public int Level { get; set; } = 100;
 
     public static RecordingApplication[] Find(bool audioSessionsOnly = false)
     {

@@ -31,12 +31,15 @@ public partial class MusicSearchWindow : Window
     private PreviewAudioStream? streamServer;
     private TimeSpan streamDuration;
     private TimeSpan streamPosition;
+    private long streamProgressAt;
 
     private bool IsLocal => SearchMode.SelectedIndex == 2;
     private int page = 1;
     private bool updatingPosition;
     private bool downloading;
     private string? queuedQuery;
+    private string? rankedYouTubeQuery;
+    private CatalogTrack[] rankedYouTubeTracks = [];
 
     internal MusicSearchWindow(MusicWidget library, Func<Uri, Task> openSearchSite)
     {
@@ -54,7 +57,12 @@ public partial class MusicSearchWindow : Window
         {
             Source = library.LibraryVolume, Mode = BindingMode.TwoWay
         });
-        positionTimer.Tick += (_, _) => UpdatePosition();
+        positionTimer.Tick += (_, _) =>
+        {
+            if (streaming && Environment.TickCount64 - streamProgressAt >= 1200)
+                BeginStreamBuffering();
+            UpdatePosition();
+        };
         bufferingTimer.Tick += (_, _) =>
         {
             ClosePreview();
@@ -158,7 +166,7 @@ public partial class MusicSearchWindow : Window
             if (delay)
                 await Task.Delay(400, operation.Token);
             var result = youtube
-                ? await YouTubeMusicCatalog.SearchAsync(query, nextPage, operation.Token)
+                ? await SearchYouTubePageAsync(query, nextPage, operation.Token)
                 : await MusicCatalog.SearchAsync(query, nextPage, operation.Token);
             operation.Token.ThrowIfCancellationRequested();
             page = nextPage;
@@ -186,12 +194,24 @@ public partial class MusicSearchWindow : Window
         }
     }
 
+    private async Task<(CatalogTrack[] Tracks, bool HasMore)> SearchYouTubePageAsync(
+        string query, int nextPage, CancellationToken token)
+    {
+        if (rankedYouTubeQuery != query || nextPage == 1 && page == 1)
+        {
+            var ranked = await YouTubeMusicCatalog.SearchAsync(query, token);
+            token.ThrowIfCancellationRequested();
+            rankedYouTubeQuery = query;
+            rankedYouTubeTracks = ranked;
+        }
+        int skip = (nextPage - 1) * MusicCatalog.PageSize;
+        return (rankedYouTubeTracks.Skip(skip).Take(MusicCatalog.PageSize).ToArray(),
+            rankedYouTubeTracks.Length > skip + MusicCatalog.PageSize);
+    }
+
     private void ShowLibraryPage(string query, int nextPage)
     {
-        var tracks = library.LibraryTracks
-            .Where(track => track.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase) ||
-                            track.Credit.Contains(query, StringComparison.CurrentCultureIgnoreCase))
-            .OrderBy(track => track.Title, StringComparer.CurrentCultureIgnoreCase)
+        var tracks = MusicTrackMatch.SearchLocal(library.LibraryTracks, query)
             .Skip((nextPage - 1) * MusicCatalog.PageSize).Take(MusicCatalog.PageSize + 1).ToArray();
         page = nextPage;
         Results.ItemsSource = tracks.Take(MusicCatalog.PageSize).ToArray();
@@ -294,7 +314,10 @@ public partial class MusicSearchWindow : Window
         browser.WebMessageReceived -= StreamChanged;
         browser.WebMessageReceived += StreamChanged;
         browser.DOMContentLoaded += StreamReady;
+        browser.IsMuted = true;
         streaming = true;
+        streamProgressAt = Environment.TickCount64;
+        positionTimer.Start();
         bufferingTimer.Start();
         library.Pause();
         string volume = JsonSerializer.Serialize(PreviewVolume.Value);
@@ -303,9 +326,10 @@ public partial class MusicSearchWindow : Window
             const audio = document.querySelector('audio');
             function report(state, failure = "") {
                 chrome.webview.postMessage({ state, length: Number.isFinite(audio.duration) ? audio.duration : 0,
-                    position: audio.currentTime, failure: failure || (audio.error ? String(audio.error.code) : "") });
+                    position: audio.currentTime, advancing: !audio.paused && !audio.seeking && audio.readyState >= 3,
+                    failure: failure || (audio.error ? String(audio.error.code) : "") });
             }
-            for (const event of ['playing','waiting','durationchange','timeupdate','ended','error'])
+            for (const event of ['waiting','seeking','durationchange','timeupdate','ended','error'])
                 audio.addEventListener(event, () => report(event));
             audio.volume = {{volume}};
             </script>
@@ -315,13 +339,15 @@ public partial class MusicSearchWindow : Window
 
     private async void StreamReady(object? sender, Microsoft.Web.WebView2.Core.CoreWebView2DOMContentLoadedEventArgs e)
     {
-        StreamView.CoreWebView2.DOMContentLoaded -= StreamReady;
-        if (streaming)
-            await PlayStreamAsync();
+        if (sender is not CoreWebView2 browser || !streaming || browser.Source != streamServer?.Address.AbsoluteUri)
+            return;
+        browser.DOMContentLoaded -= StreamReady;
+        await PlayStreamAsync();
     }
 
     private async Task PlayStreamAsync()
     {
+        var server = streamServer;
         try
         {
             await StreamView.CoreWebView2.CallDevToolsProtocolMethodAsync("Runtime.evaluate",
@@ -329,8 +355,11 @@ public partial class MusicSearchWindow : Window
         }
         catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
         {
-            if (streaming)
+            if (streaming && streamServer == server)
+            {
+                ClosePreview();
                 PlaybackStatus.Text = "Не удалось запустить аудиопоток.";
+            }
         }
     }
 
@@ -341,16 +370,19 @@ public partial class MusicSearchWindow : Window
         using var message = JsonDocument.Parse(e.WebMessageAsJson);
         var data = message.RootElement;
         streamDuration = TimeSpan.FromSeconds(data.GetProperty("length").GetDouble());
+        TimeSpan previous = streamPosition;
         streamPosition = TimeSpan.FromSeconds(data.GetProperty("position").GetDouble());
         switch (data.GetProperty("state").GetString())
         {
-            case "playing":
+            case "timeupdate" when streamPosition > previous && data.GetProperty("advancing").GetBoolean():
+                streamProgressAt = Environment.TickCount64;
                 bufferingTimer.Stop();
+                StreamView.CoreWebView2.IsMuted = false;
                 PlaybackStatus.Text = "";
                 break;
             case "waiting":
-                bufferingTimer.Start();
-                PlaybackStatus.Text = "Буферизация…";
+            case "seeking":
+                BeginStreamBuffering();
                 break;
             case "ended": StopPlayback(); break;
             case "error":
@@ -369,6 +401,15 @@ public partial class MusicSearchWindow : Window
                 break;
         }
         UpdatePosition();
+    }
+
+    private void BeginStreamBuffering()
+    {
+        if (StreamView.CoreWebView2 is { IsMuted: false } browser)
+            browser.IsMuted = true;
+        if (!bufferingTimer.IsEnabled)
+            bufferingTimer.Start();
+        PlaybackStatus.Text = "Буферизация…";
     }
 
     private void OpenPreview(Uri address)
@@ -462,13 +503,8 @@ public partial class MusicSearchWindow : Window
 
     private void StopPlayback()
     {
-        previewLoad?.Cancel();
-        if (streaming)
-            ClosePreview();
-        preview?.Stop();
-        positionTimer.Stop();
+        ClosePreview();
         PlaybackStatus.Text = "";
-        UpdatePosition();
     }
 
     private void UpdatePosition()
@@ -506,7 +542,10 @@ public partial class MusicSearchWindow : Window
     private void SeekTo(double seconds)
     {
         if (streaming && streamDuration > TimeSpan.Zero)
+        {
+            BeginStreamBuffering();
             _ = StreamView.CoreWebView2.ExecuteScriptAsync($"audio.currentTime = {JsonSerializer.Serialize(seconds)}");
+        }
         else if (preview?.NaturalDuration is { HasTimeSpan: true })
             preview.Position = TimeSpan.FromSeconds(seconds);
     }
@@ -515,6 +554,8 @@ public partial class MusicSearchWindow : Window
     {
         previewLoad?.Cancel();
         bufferingTimer.Stop();
+        if (streaming && StreamView.CoreWebView2 is { } activeBrowser)
+            activeBrowser.IsMuted = true;
         streamServer?.Dispose();
         streamServer = null;
         if (streaming)

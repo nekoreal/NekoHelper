@@ -16,7 +16,10 @@ internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, doubl
     bool ChimeEnabled = true, double ChimeVolume = 0.25, string? MicrophoneId = null,
     bool NikaVoiceEnabled = true, double NikaVoiceVolume = 0.35, string? MusicFolder = null, double MusicVolume = 0.5,
     bool RememberSize = true, double WindowWidth = 840, double WindowHeight = 560, int RecordingQuality = 1,
-    string[]? RecordingAudioInputs = null, string[]? RecordingApplications = null, bool RecordingAllApplications = false)
+    string[]? RecordingAudioInputs = null, string[]? RecordingApplications = null, bool RecordingAllApplications = false,
+    int ReplayMinutes = 2, Shortcut? RecordShortcut = null, Shortcut? ReplayToggleShortcut = null,
+    Shortcut? ReplaySaveShortcut = null, int RecordingMicrophoneLevel = 100, int RecordingAppLevel = 100,
+    Dictionary<string, int>? RecordingAppLevels = null)
 {
     private static readonly string SettingsFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "overlay.json");
@@ -60,6 +63,7 @@ internal enum StepKind
 {
     Open, Close, Tab, OpenExe, CloseExe, Volume, Music, Speak, Video, BuiltIn,
     PauseMusic, StopMusic, NextTrack, PreviousTrack, MusicLouder, MusicQuieter, ShowMusic,
-    SelectTab, CloseTab, OpenInBrowser, SearchWeb, ShowOverlay, HideOverlay, Wait, Call, StartGame, SearchMusic, PlayTrack
+    SelectTab, CloseTab, OpenInBrowser, SearchWeb, ShowOverlay, HideOverlay, Wait, Call, StartGame, SearchMusic, PlayTrack,
+    StartRecording, StopRecording, ToggleRecording, StartReplay, StopReplay, ToggleReplay, SaveReplay
 }
 internal sealed record CommandStep(StepKind Kind, string Argument, bool ShowPlayer = false);

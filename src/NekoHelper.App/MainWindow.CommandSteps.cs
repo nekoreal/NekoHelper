@@ -12,6 +12,10 @@ public partial class MainWindow
     [
         new(StepKind.Wait, "Ожидание"), new(StepKind.Call, "Вызвать команду"),
         new(StepKind.StartGame, "Запустить игру"),
+        new(StepKind.StartRecording, "Начать запись"), new(StepKind.StopRecording, "Остановить запись"),
+        new(StepKind.ToggleRecording, "Переключить запись"),
+        new(StepKind.StartReplay, "Включить мгновенный повтор"), new(StepKind.StopReplay, "Выключить мгновенный повтор"),
+        new(StepKind.ToggleReplay, "Переключить мгновенный повтор"), new(StepKind.SaveReplay, "Сохранить повтор"),
         new(StepKind.Open, "Открыть по названию"), new(StepKind.Close, "Закрыть по названию"),
         new(StepKind.Tab, "Открыть вкладку"), new(StepKind.OpenExe, "Запустить .exe"),
         new(StepKind.CloseExe, "Закрыть .exe"), new(StepKind.Volume, "Громкость музыки"),
@@ -28,14 +32,16 @@ public partial class MainWindow
 
     private static readonly string[] MusicAndVideoCommands =
     [
-        "видео", "найди музыку", "открой плеер", "включи трек", "включи музыку", "продолжи музыку", "пауза музыки", "останови музыку",
-        "скрой оверлей",
-        "следующий трек", "предыдущий трек", "включи музыку из папки", "громкость музыки", "музыку громче", "музыку тише"
+        "видео", "найди музыку", "открой плеер", "включи песню", "включи музыку", "продолжи музыку", "пауза музыки", "останови музыку",
+        "скрой оверлей", "начни запись", "останови запись", "включи мгновенный повтор", "выключи мгновенный повтор",
+        "сохрани повтор",
+        "следующий трек", "предыдущий трек", "включи категорию", "громкость музыки", "музыку громче", "музыку тише"
     ];
 
     private static bool HasNoArgument(StepKind kind) => kind is StepKind.PauseMusic or StepKind.StopMusic or StepKind.NextTrack
         or StepKind.PreviousTrack or StepKind.MusicLouder or StepKind.MusicQuieter or StepKind.ShowMusic or StepKind.CloseTab
-        or StepKind.OpenInBrowser or StepKind.ShowOverlay or StepKind.HideOverlay;
+        or StepKind.OpenInBrowser or StepKind.ShowOverlay or StepKind.HideOverlay or StepKind.StartRecording
+        or StepKind.StopRecording or StepKind.ToggleRecording or StepKind.StartReplay or StepKind.StopReplay or StepKind.ToggleReplay;
 
     private static CommandStep[] GetEditableSteps(AppCommand command)
     {
@@ -49,12 +55,18 @@ public partial class MainWindow
         {
             "видео" => [new(StepKind.Video, "{запрос}")],
             "найди музыку" => [new(StepKind.SearchMusic, "{запрос}")],
+            "начни запись" => [new(StepKind.StartRecording, "")],
+            "останови запись" => [new(StepKind.StopRecording, "")],
+            "включи мгновенный повтор" => [new(StepKind.StartReplay, "")],
+            "выключи мгновенный повтор" => [new(StepKind.StopReplay, "")],
+            "сохрани повтор" => [new(StepKind.SaveReplay, "{запрос}")],
             "скрой оверлей" => [new(StepKind.HideOverlay, "")],
-            "включи трек" => [new(StepKind.PlayTrack, "{запрос}")],
+            "включи трек" or "включи песню" => [new(StepKind.PlayTrack, "{запрос}")],
             "загугли" => [new(StepKind.SearchWeb, "{запрос}")],
             "громкость музыки" => [new(StepKind.Volume, "{запрос}")],
-            "включи музыку из папки" => [new(StepKind.Music, "{запрос}")],
-            "включи музыку" or "продолжи музыку" => [new(StepKind.Music, "")],
+            "включи музыку из папки" or "включи категорию" => [new(StepKind.Music, "{запрос}")],
+            "включи музыку" => [new(StepKind.PlayTrack, "{запрос}")],
+            "продолжи музыку" => [new(StepKind.Music, "")],
             "пауза музыки" => [new(StepKind.PauseMusic, "")],
             "останови музыку" => [new(StepKind.StopMusic, "")],
             "следующий трек" => [new(StepKind.NextTrack, "")],
@@ -187,6 +199,7 @@ public partial class MainWindow
             {
                 StepKind.Speak => "По одной реплике на строку. Ника произнесёт одну случайную.",
                 StepKind.Wait => "Секунды от 0 до 3600, например 1,5",
+                StepKind.SaveReplay => "Пусто — весь буфер. Можно указать «30 секунд», «2 минуты» или {запрос}.",
                 StepKind.Call => "Выбери команду или впиши её вместе с параметрами",
                 StepKind.Volume => "Громкость музыки от 0 до 100 %",
                 StepKind.Music => "Категория музыки. Пустое поле — текущая.",
@@ -216,6 +229,7 @@ public partial class MainWindow
     private static bool ValidStep(CommandStep step) => step.Kind switch
     {
         StepKind.Wait => TrySeconds(step.Argument, out _),
+        StepKind.SaveReplay => step.Argument == "{запрос}" || InstantReplay.ParseDuration(step.Argument) is not null,
         StepKind.OpenExe or StepKind.CloseExe => Path.IsPathFullyQualified(step.Argument) &&
             Path.GetExtension(step.Argument).Equals(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(step.Argument),
         StepKind.Volume => step.Argument == "{запрос}" || MusicCommand.ReadPercent(step.Argument.ToLowerInvariant()) is not null,
@@ -232,11 +246,28 @@ public partial class MainWindow
             (open is not null && NormalizeAppName(item.Name) == NormalizeAppName(open)));
         if (exact is not null)
             return (exact, "");
+        var parsedMusic = MusicCommand.Parse(input);
         foreach (var item in commands.OrderByDescending(item => item.Name.Length))
         {
+            if (item.BuiltInCommand == "включи музыку" && parsedMusic is { Action: MusicAction.Category or MusicAction.Play })
+                continue;
             if ((IsMediaPrefix(item.BuiltInCommand) || item.Steps!.Any(step => step.Argument.Contains("{запрос}", StringComparison.Ordinal))) &&
                 TryCommandTail(input, item.Name, out string tail))
                 return (item, tail);
+        }
+        if (TryRecordingCommand(input, out var recordAction, out string recordArgument))
+        {
+            string? canonical = recordAction switch
+            {
+                StepKind.StartRecording => "начни запись",
+                StepKind.StopRecording => "останови запись",
+                StepKind.StartReplay => "включи мгновенный повтор",
+                StepKind.StopReplay => "выключи мгновенный повтор",
+                StepKind.SaveReplay => "сохрани повтор",
+                _ => null
+            };
+            var configured = commands.FirstOrDefault(item => item.BuiltInCommand == canonical);
+            return configured is null ? null : (configured, recordArgument);
         }
         var media = ResolveMediaAlias(input, out var mediaCommand);
         if (mediaCommand?.Steps is { Length: > 0 })
@@ -264,7 +295,7 @@ public partial class MainWindow
 
     private bool IsRecognizedMediaOrSequence(string input) =>
         FindCommandSequence(input) is not null || MusicCommand.Parse(input) is not null || TryVideoQuery(input, out _) ||
-        TryMusicSearchQuery(input, out _) || IsHideOverlayCommand(input);
+        TryMusicSearchQuery(input, out _) || TryRecordingCommand(input, out _, out _) || IsHideOverlayCommand(input);
 
     private static bool IsHideOverlayCommand(string input)
     {
@@ -284,13 +315,40 @@ public partial class MainWindow
             return [new($"Искать музыку «{musicSearch}»", input, true)];
         if (MusicCommand.Parse(input) is { Action: MusicAction.Track, Argument.Length: > 0 } track)
             return [new($"Включить трек «{track.Argument}»", input, true)];
+        if (MusicCommand.Parse(input) is { Action: MusicAction.Category, Argument.Length: > 0 } category)
+            return [new($"Включить категорию «{category.Argument}»", input, true)];
         if (FindCommandSequence(input) is not null)
             return [new(input, input, true)];
         return VisibleAppCommands().Where(item => NormalizeAppName(item.Name).StartsWith(prefix, StringComparison.Ordinal))
             .Take(4).Select(item => new CommandSuggestion(item.Name, item.Name, !IsMediaPrefix(item.BuiltInCommand))).ToArray();
     }
 
-    private static bool IsMediaPrefix(string? command) => command is "видео" or "найди музыку" or "включи трек" or "громкость музыки" or "включи музыку из папки";
+    private static bool IsMediaPrefix(string? command) => command is "видео" or "найди музыку" or "включи трек"
+        or "включи песню" or "включи музыку" or "включи категорию" or "громкость музыки" or "включи музыку из папки"
+        or "сохрани повтор";
+
+    private static bool TryRecordingCommand(string input, out StepKind kind, out string argument)
+    {
+        if (CommandText.TryStripWake(input, out string spoken))
+            input = spoken;
+        if (CommandText.TryPhrase(input, "сохрани мгновенный повтор", out argument) ||
+            CommandText.TryPhrase(input, "сохрани повтор", out argument) ||
+            CommandText.TryPhrase(input, "сохранить мгновенный повтор", out argument) ||
+            CommandText.TryPhrase(input, "сохранить повтор", out argument))
+        {
+            kind = StepKind.SaveReplay;
+            return true;
+        }
+        kind = CommandText.PhraseKey(input) switch
+        {
+            "начни запись" or "начать запись" or "включи запись" or "запусти запись" => StepKind.StartRecording,
+            "останови запись" or "остановить запись" or "выключи запись" or "стоп запись" => StepKind.StopRecording,
+            "включи мгновенный повтор" or "включи повтор" => StepKind.StartReplay,
+            "выключи мгновенный повтор" or "выключи повтор" => StepKind.StopReplay,
+            _ => default
+        };
+        return kind != default;
+    }
 
     private static bool TryCommandTail(string input, string name, out string tail)
         => CommandText.TryPhrase(input, name, out tail) && tail.Length > 0;
@@ -384,6 +442,13 @@ public partial class MainWindow
     {
         switch (kind)
         {
+            case StepKind.StartRecording: return SetRecording(true);
+            case StepKind.StopRecording: return SetRecording(false);
+            case StepKind.ToggleRecording: return SetRecording(recording is null);
+            case StepKind.StartReplay: return SetReplay(true);
+            case StepKind.StopReplay: return SetReplay(false);
+            case StepKind.ToggleReplay: return SetReplay(replayCapture is null);
+            case StepKind.SaveReplay: return await SaveReplayAsync(argument);
             case StepKind.Wait:
                 if (!TrySeconds(argument, out double seconds))
                     return "Недопустимое время ожидания.";

@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 
 namespace NekoHelper.App;
 
@@ -20,6 +21,8 @@ public partial class MainWindow
     {
         RecordingQuality.ItemsSource = RecordingPreset.All;
         RecordingQuality.SelectedIndex = Math.Clamp(settings.RecordingQuality, 0, RecordingPreset.All.Length - 1);
+        RecordingMicrophoneLevel.Value = RecordingMix.Clamp(settings.RecordingMicrophoneLevel);
+        RecordingAppLevel.Value = RecordingMix.Clamp(settings.RecordingAppLevel);
         RecordingStatus.Text = "Формат записи · MKV";
         UpdateRecordingAppSummary();
     }
@@ -74,9 +77,13 @@ public partial class MainWindow
     private void RefreshRecordingApps()
     {
         var selection = CurrentRecordingAppSelection();
+        var levels = AppLevels();
         recordingApps = RecordingApplication.Find();
         foreach (var app in recordingApps)
+        {
             app.Enabled = selection.Includes(app.Name);
+            app.Level = RecordingMix.Clamp(levels.GetValueOrDefault(app.Name, 100));
+        }
         RecordingAppList.ItemsSource = recordingApps;
     }
 
@@ -90,12 +97,34 @@ public partial class MainWindow
         try
         {
             RefreshRecordingApps();
+            const double gap = 4;
+            const double preferredHeight = 310;
+            var top = RecordingAppButton.PointToScreen(new Point(0, 0));
+            var bottom = RecordingAppButton.PointToScreen(new Point(0, RecordingAppButton.ActualHeight));
+            var workArea = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point((int)top.X, (int)top.Y)).WorkingArea;
+            var scale = System.Windows.Media.VisualTreeHelper.GetDpi(RecordingAppButton).DpiScaleY;
+            var below = (workArea.Bottom - bottom.Y) / scale;
+            var above = (top.Y - workArea.Top) / scale;
+            var openAbove = below < preferredHeight + gap && above > below;
+
+            RecordingAppPicker.PlacementTarget = RecordingAppButton;
+            RecordingAppPicker.Placement = openAbove ? PlacementMode.Top : PlacementMode.Bottom;
+            RecordingAppPicker.VerticalOffset = openAbove ? -gap : gap;
+            RecordingAppPickerSurface.Width = RecordingAppButton.ActualWidth;
+            RecordingAppPickerSurface.MaxHeight = Math.Max(0, Math.Min(preferredHeight, (openAbove ? above : below) - gap));
             RecordingAppPicker.IsOpen = true;
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException)
         {
+            RecordingAppButton.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
             RecordingAudioStatus.Text = ex.Message;
         }
+    }
+
+    private void RecordingSettingsScrolled(object sender, ScrollChangedEventArgs e)
+    {
+        if (ReferenceEquals(sender, e.OriginalSource) && e.VerticalChange != 0 && RecordingAppPicker is { IsOpen: true })
+            RecordingAppPicker.IsOpen = false;
     }
 
     private void RecordingAudioChanged(object sender, RoutedEventArgs e)
@@ -105,6 +134,42 @@ public partial class MainWindow
         if (sender is CheckBox { DataContext: RecordingApplication app } checkBox)
             app.Enabled = checkBox.IsChecked == true;
         SaveRecordingAudio();
+    }
+
+    private Dictionary<string, int> AppLevels() => settings.RecordingAppLevels is { } levels
+        ? new Dictionary<string, int>(levels, StringComparer.OrdinalIgnoreCase)
+        : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+    private void RecordingLevelsChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded)
+            return;
+        settings = settings with
+        {
+            RecordingMicrophoneLevel = (int)RecordingMicrophoneLevel.Value,
+            RecordingAppLevel = (int)RecordingAppLevel.Value
+        };
+        ScheduleRecordingSettingsSave();
+    }
+
+    private void RecordingAppLevelChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (sender is not Slider { DataContext: RecordingApplication app } || app.Level == (int)e.NewValue)
+            return;
+        app.Level = (int)e.NewValue;
+        var levels = AppLevels();
+        if (app.Level == 100)
+            levels.Remove(app.Name);
+        else
+            levels[app.Name] = app.Level;
+        settings = settings with { RecordingAppLevels = levels };
+        ScheduleRecordingSettingsSave();
+    }
+
+    private void ScheduleRecordingSettingsSave()
+    {
+        musicSaveTimer.Stop();
+        musicSaveTimer.Start();
     }
 
     private void EnableAllRecordingApps(object sender, RoutedEventArgs e) => SetRecordingApps(true);
@@ -174,24 +239,67 @@ public partial class MainWindow
         }
     }
 
-    private async void StartRecording(object sender, RoutedEventArgs e)
-    {
-        if (recording is not null || loadingAudioInputs || RecordingQuality.SelectedItem is not RecordingPreset preset)
-            return;
-        if (RecordingSource.SelectedItem is not RecordingSource selected)
-        {
-            RecordingStatus.Text = "Выбери монитор или окно.";
-            return;
-        }
+    private void StartRecording(object sender, RoutedEventArgs e) => SetRecording(true);
+    private void StopRecording(object sender, RoutedEventArgs e) => SetRecording(false);
 
+    private RecordingSource SelectedRecordingSource()
+    {
+        if (RecordingSource.SelectedItem is RecordingSource selected)
+            return selected;
+        var available = NekoHelper.App.RecordingSource.Available();
+        RecordingSource.ItemsSource = available;
+        RecordingSource.SelectedIndex = 0;
+        return available.FirstOrDefault() ?? throw new InvalidOperationException("Выбери монитор или окно.");
+    }
+
+    private ScreenRecording StartCapture(string? replayFolder = null)
+    {
+        if (loadingAudioInputs)
+            throw new InvalidOperationException("Подожди, пока обновятся аудиовходы.");
+        var preset = RecordingQuality.SelectedItem as RecordingPreset ?? RecordingPreset.All[1];
+        string? microphone = audioInputsLoaded ? SelectedMicrophone : settings.RecordingAudioInputs?.FirstOrDefault();
+        var mix = new RecordingMix(settings.RecordingMicrophoneLevel, settings.RecordingAppLevel, AppLevels());
+        return ScreenRecording.Start(SelectedRecordingSource(), preset, microphone, CurrentRecordingAppSelection(),
+            replayFolder, mix);
+    }
+
+    private string? SetRecording(bool enabled)
+    {
+        if (!enabled)
+        {
+            if (recording is { } active)
+            {
+                StopRecordingButton.IsEnabled = false;
+                RecordingStatus.Text = "Сохраняю запись…";
+                recordingStop ??= active.StopAsync();
+            }
+            return null;
+        }
+        if (recording is not null)
+            return null;
         try
         {
             RecordingAppPicker.IsOpen = false;
-            using var session = ScreenRecording.Start(selected, preset, SelectedMicrophone, CurrentRecordingAppSelection());
+            var session = StartCapture();
             recording = session;
             StartRecordingButton.IsEnabled = RecordingOptions.IsEnabled = false;
             StopRecordingButton.IsEnabled = true;
-            RecordingStatus.Text = $"Идёт запись · {selected.Label}";
+            RecordingStatus.Text = $"Идёт запись · {SelectedRecordingSource().Label}";
+            _ = ObserveRecordingAsync(session);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or COMException)
+        {
+            RecordingStatus.Text = ex.Message;
+            return ex.Message;
+        }
+    }
+
+    private async Task ObserveRecordingAsync(ScreenRecording session)
+    {
+        using (session)
+        try
+        {
             string? error = await session.WaitAsync();
             if (recordingStop is { } stop)
                 await stop;
@@ -210,13 +318,6 @@ public partial class MainWindow
             StartRecordingButton.IsEnabled = RecordingOptions.IsEnabled = true;
             StopRecordingButton.IsEnabled = false;
         }
-    }
-
-    private void StopRecording(object sender, RoutedEventArgs e)
-    {
-        StopRecordingButton.IsEnabled = false;
-        RecordingStatus.Text = "Сохраняю запись…";
-        recordingStop ??= recording?.StopAsync();
     }
 
     private void OpenRecordingsFolder(object sender, RoutedEventArgs e)

@@ -47,6 +47,24 @@ internal sealed record RecordingPreset(string Label, int Height, int VideoKbps)
     ];
 }
 
+internal sealed record RecordingMix(int Microphone = 100, int Applications = 100,
+    IReadOnlyDictionary<string, int>? ApplicationLevels = null)
+{
+    public static int Clamp(int percent) => Math.Clamp(percent, 0, 200);
+    private static double Gain(int percent) => Clamp(percent) / 100.0;
+    public float AppGain(string name) => (float)Gain(ApplicationLevels?.GetValueOrDefault(name, 100) ?? 100);
+
+    public string Filter(bool microphone, bool apps)
+    {
+        const string limiter = "alimiter=limit=0.95:level=0:latency=1";
+        string micGain = FormattableString.Invariant($"volume={Gain(Microphone)}");
+        string appGain = FormattableString.Invariant($"volume={Gain(Applications)}");
+        return microphone && apps
+            ? $"[1:a]{micGain}[mic];[2:a]{appGain}[apps];[mic][apps]amix=inputs=2:normalize=0,{limiter}[mix]"
+            : $"[1:a]{(microphone ? micGain : appGain)},{limiter}[mix]";
+    }
+}
+
 internal sealed class ScreenRecording : IDisposable
 {
     internal const int AudioKbps = 160;
@@ -93,7 +111,7 @@ internal sealed class ScreenRecording : IDisposable
             .ToArray();
     }
 
-    private static string ResolveTool()
+    internal static string ResolveTool()
     {
         string tool = Path.Combine(AppContext.BaseDirectory, "recording-tools", "ffmpeg.exe");
         if (!File.Exists(tool) && LocalProject.Root is { } root)
@@ -104,15 +122,17 @@ internal sealed class ScreenRecording : IDisposable
     }
 
     public static ScreenRecording Start(RecordingSource source, RecordingPreset preset, string? microphone,
-        RecordingAppSelection selection)
+        RecordingAppSelection selection, string? replayFolder = null, RecordingMix? mix = null)
     {
+        mix ??= new RecordingMix();
         string tool = ResolveTool();
         if (source.Window != 0 && (GetWindowThreadProcessId(source.Window, out uint owner) == 0 ||
             owner != source.ProcessId || IsIconic(source.Window)))
             throw new InvalidOperationException("Окно закрыто или свёрнуто. Разверни его и обнови список.");
 
         Directory.CreateDirectory(Folder);
-        string file = Path.Combine(Folder, $"Nika-{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}.mkv");
+        string file = replayFolder is null ? Path.Combine(Folder, $"Nika-{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}.mkv")
+            : Path.Combine(replayFolder, "part-%08d.mkv");
         var start = new ProcessStartInfo(tool)
         {
             UseShellExecute = false,
@@ -132,33 +152,33 @@ internal sealed class ScreenRecording : IDisposable
         {
             Add("-i", $"hwnd={source.Id}");
         }
-        int audioCount = microphone is null ? 0 : 1;
         if (microphone is not null)
             Add("-f", "dshow", "-audio_buffer_size", "100", "-i", $"audio={microphone}");
         var appAudio = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348) &&
             (selection.EnabledByDefault || selection.OverrideCount > 0)
             ? new ProcessRecordingAudio(() => RecordingApplication.Find(audioSessionsOnly: true)
-                .Where(app => selection.Includes(app.Name)).SelectMany(app => app.ProcessIds).Distinct().ToArray())
+                .Where(app => selection.Includes(app.Name)).SelectMany(app => app.ProcessIds.Select(id => (id, app.Name)))
+                .DistinctBy(process => process.id).ToDictionary(process => process.id, process => mix.AppGain(process.Name)))
             : null;
         if (appAudio is not null)
         {
-            Add("-f", "s16le",
+            Add("-f", "f32le",
                 "-ar", ProcessRecordingAudio.SampleRate.ToString(CultureInfo.InvariantCulture),
                 "-ac", ProcessRecordingAudio.Channels.ToString(CultureInfo.InvariantCulture),
                 "-probesize", "32", "-analyzeduration", "1", "-i", appAudio.Path);
-            audioCount++;
         }
         Add("-map", "0:v");
-        if (audioCount == 1)
-            Add("-map", "1:a");
-        else if (audioCount == 2)
-            Add("-filter_complex", "[1:a][2:a]amix=inputs=2:dropout_transition=0:normalize=1[mix]", "-map", "[mix]");
-        if (audioCount > 0)
-            Add("-c:a", "aac", "-b:a", FormattableString.Invariant($"{AudioKbps}k"));
+        if (microphone is not null || appAudio is not null)
+            Add("-filter_complex", mix.Filter(microphone is not null, appAudio is not null), "-map", "[mix]",
+                "-c:a", "aac", "-b:a", FormattableString.Invariant($"{AudioKbps}k"));
         string bitrate = FormattableString.Invariant($"{preset.VideoKbps}k");
         Add("-vf", FormattableString.Invariant($"scale=-2:trunc(min(ih\\,{preset.Height})/2)*2"),
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-            "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate, file);
+            "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate);
+        if (replayFolder is not null)
+            Add("-g", "60", "-force_key_frames", "expr:gte(t,n_forced*2)", "-f", "segment",
+                "-segment_time", "2", "-reset_timestamps", "1");
+        Add(file);
         try
         {
             return new ScreenRecording(Process.Start(start) ??
@@ -182,7 +202,7 @@ internal sealed class ScreenRecording : IDisposable
         }
     }
 
-    public async Task<string?> WaitAsync()
+    public async Task<string?> WaitAsync(bool segmented = false)
     {
         await process.WaitForExitAsync().ConfigureAwait(false);
         string error = (await errors.ConfigureAwait(false)).Trim();
@@ -195,7 +215,7 @@ internal sealed class ScreenRecording : IDisposable
                 return $"Звук приложений: {ex.Message}";
             }
         }
-        if (process.ExitCode == 0 && File.Exists(FilePath) && new FileInfo(FilePath).Length > 0)
+        if (process.ExitCode == 0 && (segmented || File.Exists(FilePath) && new FileInfo(FilePath).Length > 0))
             return null;
         return error.Length > 0 ? error.Split('\n')[0].Trim() : "Запись завершилась без видео.";
     }
