@@ -1,0 +1,64 @@
+using System.IO;
+using System.Text.Json;
+using System.Windows.Input;
+
+namespace NekoHelper.App;
+
+internal sealed record Shortcut(Key Key, ModifierKeys Modifiers)
+{
+    public string Label => Modifiers == ModifierKeys.None
+        ? Key.ToString()
+        : $"{new ModifierKeysConverter().ConvertToInvariantString(Modifiers)}+{Key}";
+}
+
+internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, double Opacity, bool ShowAvatar = true,
+    double AvatarOpacity = 1, double AvatarSize = 84, bool VoiceEnabled = false, AppCommand[]? AppCommands = null,
+    bool ChimeEnabled = true, double ChimeVolume = 0.25, string? MicrophoneId = null,
+    bool NikaVoiceEnabled = true, double NikaVoiceVolume = 0.35, string? MusicFolder = null, double MusicVolume = 0.5,
+    bool RememberSize = true, double WindowWidth = 840, double WindowHeight = 560)
+{
+    private static readonly string SettingsFile = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "overlay.json");
+
+    public static OverlaySettings Load()
+    {
+        var defaults = new OverlaySettings(new(Key.N, ModifierKeys.Control | ModifierKeys.Alt),
+            new(Key.O, ModifierKeys.Control | ModifierKeys.Alt), 0.96);
+        try
+        {
+            return JsonSerializer.Deserialize<OverlaySettings>(File.ReadAllText(SettingsFile)) is
+                { Request: not null, Overlay: not null, Opacity: >= 0.35 and <= 1 } settings
+                ? settings : defaults;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return defaults;
+        }
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
+        string temp = SettingsFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(this));
+            File.Move(temp, SettingsFile, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
+    }
+}
+
+internal sealed record AppCommand(string Name, string ExePath, string? BuiltInCommand = null, string[]? Responses = null,
+    CommandStep[]? Steps = null);
+
+internal enum StepKind
+{
+    Open, Close, Tab, OpenExe, CloseExe, Volume, Music, Speak, Video, BuiltIn,
+    PauseMusic, StopMusic, NextTrack, PreviousTrack, MusicLouder, MusicQuieter, ShowMusic,
+    SelectTab, CloseTab, OpenInBrowser, SearchWeb, ShowOverlay, HideOverlay, Wait, Call, StartGame, SearchMusic, PlayTrack
+}
+internal sealed record CommandStep(StepKind Kind, string Argument, bool ShowPlayer = false);

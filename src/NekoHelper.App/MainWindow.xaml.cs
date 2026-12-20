@@ -1,0 +1,1691 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Automation;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+
+namespace NekoHelper.App;
+
+public partial class MainWindow : Window
+{
+    private const int RequestHotkey = 1;
+    private const int OverlayHotkey = 2;
+    private const int AvatarHotkey = 3;
+    private const int HotkeyMessage = 0x0312;
+    private const int HitTestMessage = 0x0084;
+    private OverlaySettings settings = OverlaySettings.Load();
+    private bool musicVisible;
+    private readonly DispatcherTimer musicSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    private bool requestRegistered;
+    private bool overlayRegistered;
+    private int activeOperations;
+    private readonly ActivationChime chime = new();
+    private readonly NikaVoice nikaVoice = new();
+    private readonly AdminSession adminSession = new();
+    private bool avatarListening;
+    private AvatarWindow? avatar;
+    private bool avatarSuppressed;
+    private TrayMenu? tray;
+    private VoiceInput? voice;
+    private WhisperCommandRecognizer? commandRecognizer;
+    private CancellationTokenSource? commandRecognition;
+    private int voiceGeneration;
+    private bool updatingMicrophones;
+    private bool wakeUtterance;
+    private long voiceDeadline;
+    private readonly DispatcherTimer listenTimeout = new() { Interval = TimeSpan.FromSeconds(8) };
+    private bool avatarRegistered;
+    private HwndSource? source;
+    private RequestWindow? request;
+    private AnswerWindow? answerWindow;
+    private Task<CoreWebView2Environment>? browserEnvironment;
+    private readonly Dictionary<TabItem, TabTitle> tabTitles = new();
+    private sealed class TabTitle(TextBlock label)
+    {
+        public TextBlock Label { get; } = label;
+        public bool Renamed { get; set; }
+    }
+    private static readonly Uri Google = new("https://www.google.com/");
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        InitializeCommandSteps();
+        settings = settings with { AppCommands = settings.AppCommands?.Select(command =>
+            command.Responses is { Length: > 0 } ? command with {
+                Steps = [.. GetEditableSteps(command), new CommandStep(StepKind.Speak,
+                    string.Join(Environment.NewLine, command.Responses))], Responses = null
+            } : command).ToArray() };
+        RememberSize.IsChecked = settings.RememberSize;
+        if (settings.RememberSize)
+        {
+            Width = Math.Max(MinWidth, Math.Min(settings.WindowWidth, SystemParameters.WorkArea.Width));
+            Height = Math.Max(MinHeight, Math.Min(settings.WindowHeight, SystemParameters.WorkArea.Height));
+        }
+        SizeChanged += (_, _) =>
+        {
+            if (IsLoaded && WindowState == WindowState.Normal && RememberSize.IsChecked == true)
+            {
+                settings = settings with { WindowWidth = ActualWidth, WindowHeight = ActualHeight };
+                musicSaveTimer.Stop();
+                musicSaveTimer.Start();
+            }
+        };
+        PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key == Key.F11 && !RequestShortcut.IsKeyboardFocused && !OverlayShortcut.IsKeyboardFocused)
+            {
+                ToggleFullScreen(this, args);
+                args.Handled = true;
+            }
+        };
+        MusicPlayer.OpenSearchSiteAsync = OpenMusicSearchSiteAsync;
+        MusicPlayer.VolumeChanged += volume =>
+        {
+            settings = settings with { MusicVolume = volume };
+            musicSaveTimer.Stop();
+            musicSaveTimer.Start();
+        };
+        musicSaveTimer.Tick += (_, _) =>
+        {
+            musicSaveTimer.Stop();
+            SaveSettings();
+        };
+        OverlayOpacity.Value = settings.Opacity;
+        AvatarOpacity.Value = settings.AvatarOpacity is >= 0.35 and <= 1 ? settings.AvatarOpacity : 1;
+        AvatarSize.Value = settings.AvatarSize is >= 48 and <= 160 ? settings.AvatarSize : 84;
+        AvatarVisibility.IsChecked = settings.ShowAvatar;
+        ChimeEnabled.IsChecked = settings.ChimeEnabled;
+        ChimeVolume.Value = settings.ChimeVolume is >= 0 and <= 1 ? settings.ChimeVolume : 0.25;
+        NikaVoiceEnabled.IsChecked = settings.NikaVoiceEnabled;
+        NikaVoiceVolume.Value = settings.NikaVoiceVolume is >= 0 and <= 1 ? settings.NikaVoiceVolume : 0.35;
+        PreviewNikaVoiceButton.IsEnabled = nikaVoice.Available;
+        Loaded += (_, _) =>
+        {
+            if (tray is null)
+            {
+                tray = new TrayMenu(ShowOverlay, () => ShowRequest(), ToggleAvatar, Close);
+                RefreshAppCommands();
+                LoadMusicFolder(settings.MusicFolder, save: false);
+                LoadMicrophones();
+                VoiceEnabled.IsChecked = settings.VoiceEnabled;
+                _ = adminSession.StartAsync();
+            }
+            RefreshAvatarVisibility();
+        };
+        listenTimeout.Tick += (_, _) => StopListening();
+        SetBinding(OpacityProperty, new System.Windows.Data.Binding(nameof(OverlayOpacity.Value))
+        {
+            Source = OverlayOpacity
+        });
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        source = PresentationSource.FromVisual(this) as HwndSource;
+        if (source is null)
+        {
+            ShortcutStatus.Text = "Глобальные сочетания недоступны.";
+            return;
+        }
+
+        source.AddHook(HandleMessage);
+        requestRegistered = RegisterShortcut(RequestHotkey, settings.Request);
+        overlayRegistered = RegisterShortcut(OverlayHotkey, settings.Overlay);
+        avatarRegistered = RegisterShortcut(AvatarHotkey, new Shortcut(Key.A, ModifierKeys.Control | ModifierKeys.Alt));
+        AvatarShortcutHint.Text = avatarRegistered ? "Ctrl+Alt+A — показать или скрыть аватар" : "Ctrl+Alt+A недоступно";
+        UpdateShortcutLabels();
+    }
+
+    private bool RegisterShortcut(int id, Shortcut shortcut) => source is { IsDisposed: false } &&
+        RegisterHotKey(source.Handle, id, (uint)shortcut.Modifiers | 0x4000,
+            (uint)KeyInterop.VirtualKeyFromKey(shortcut.Key));
+
+    private void UpdateShortcutLabels()
+    {
+        RequestShortcut.Text = settings.Request.Label;
+        OverlayShortcut.Text = settings.Overlay.Label;
+        string requestHint = requestRegistered ? $"{RequestShortcut.Text} — панель" : "Клавиша панели недоступна";
+        string overlayHint = overlayRegistered ? $"{OverlayShortcut.Text} — оверлей" : "Клавиша оверлея недоступна";
+        ShortcutStatus.Text = $"{requestHint} · {overlayHint}";
+    }
+
+    private void ToggleSettings(object sender, RoutedEventArgs e)
+    {
+        bool open = SettingsPanel.Visibility != Visibility.Visible;
+        SettingsPanel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        UpdateContentVisibility();
+    }
+
+    private void HideOverlay(object sender, RoutedEventArgs e) => Hide();
+
+    private void HideAllOverlayWindows()
+    {
+        avatarSuppressed = true;
+        avatar?.Hide();
+        request?.Close();
+        answerWindow?.Close();
+        MusicPlayer.HideSearch();
+        Hide();
+    }
+
+    private void RememberSizeChanged(object sender, RoutedEventArgs e)
+    {
+        settings = settings with { RememberSize = RememberSize.IsChecked == true,
+            WindowWidth = WindowState == WindowState.Normal ? ActualWidth : RestoreBounds.Width,
+            WindowHeight = WindowState == WindowState.Normal ? ActualHeight : RestoreBounds.Height };
+        SaveSettings();
+    }
+
+    private void ToggleFullScreen(object sender, RoutedEventArgs e)
+    {
+        bool expand = WindowState != WindowState.Maximized;
+        WindowState = expand ? WindowState.Maximized : WindowState.Normal;
+        FullScreenButton.Content = expand ? "❐" : "□";
+        FullScreenButton.ToolTip = expand ? "Вернуть размер · F11" : "На весь экран · F11";
+    }
+
+    private void ShowOverlay()
+    {
+        avatarSuppressed = false;
+        RefreshAvatarVisibility();
+        Show();
+        Activate();
+    }
+
+    private void ToggleAvatar()
+    {
+        if (avatarSuppressed && settings.ShowAvatar)
+        {
+            avatarSuppressed = false;
+            RefreshAvatarVisibility();
+            return;
+        }
+        avatarSuppressed = false;
+        AvatarVisibility.IsChecked = AvatarVisibility.IsChecked != true;
+    }
+
+    private void SelectAppCommand(object sender, SelectionChangedEventArgs e)
+    {
+        if (AppCommandsList.SelectedItem is AppCommand command)
+        {
+            AppCommandName.Text = command.Name;
+            LoadCommandSteps(GetEditableSteps(command));
+            if (command.Responses is { Length: > 0 })
+                AddCard(new(StepKind.Speak, string.Join(Environment.NewLine, command.Responses)), false);
+            AppCommandStatus.Text = command.BuiltInCommand is null
+                ? "Действия выполняются сверху вниз."
+                : "Встроенное действие можно заменить, переставить или дополнить.";
+        }
+    }
+
+    private void SaveAppCommand(object sender, RoutedEventArgs e)
+    {
+        string name = string.Join(' ', AppCommandName.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var previous = AppCommandsList.SelectedItem as AppCommand;
+        var steps = ReadCommandSteps();
+        if (steps.Any(step => !ValidStep(step)))
+        {
+            AppCommandStatus.Text = "Проверь параметры действий, время ожидания и пути к файлам.";
+            return;
+        }
+        if (name.Length == 0 || steps.Length == 0)
+        {
+            AppCommandStatus.Text = "Укажи фразу и добавь хотя бы одно действие.";
+            return;
+        }
+        if (VisibleAppCommands().Any(item => item != previous && NormalizeAppName(item.Name) == NormalizeAppName(name)))
+        {
+            AppCommandStatus.Text = "Команда с таким названием уже есть.";
+            return;
+        }
+        var commands = (settings.AppCommands ?? []).Where(item => item != previous).ToList();
+        string executable = steps.FirstOrDefault(step => step.Kind == StepKind.OpenExe)?.Argument ?? "";
+        commands.Add(new(name, executable, previous?.BuiltInCommand, null, steps));
+        StoreAppCommands([.. commands.OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)]);
+    }
+
+    private void RemoveAppCommand(object sender, RoutedEventArgs e)
+    {
+        if (AppCommandsList.SelectedItem is AppCommand command)
+            StoreAppCommands([.. (settings.AppCommands ?? []).Where(item => item != command)]);
+    }
+
+    private void NewAppCommand(object sender, RoutedEventArgs e)
+    {
+        AppCommandsList.SelectedItem = null;
+        AppCommandName.Clear();
+
+        LoadCommandSteps(null);
+        AppCommandName.Focus();
+        AppCommandStatus.Text = "Укажи фразу и добавь действия по порядку.";
+    }
+
+    private IEnumerable<AppCommand> VisibleAppCommands()
+    {
+        var saved = settings.AppCommands ?? [];
+        foreach (string command in CommandText.BuiltInExamples.Concat(MusicAndVideoCommands).Distinct())
+            yield return saved.FirstOrDefault(item => item.BuiltInCommand == command) ?? new(command, "", command);
+        foreach (var command in saved.Where(item => item.BuiltInCommand is null))
+            yield return command;
+    }
+
+    private void RefreshAppCommands() => AppCommandsList.ItemsSource = VisibleAppCommands().ToArray();
+
+    private void StoreAppCommands(AppCommand[] commands)
+    {
+        settings = settings with { AppCommands = commands };
+        RefreshAppCommands();
+        AppCommandName.Clear();
+
+        LoadCommandSteps(null);
+        AppCommandStatus.Text = SaveSettings() ? "Список команд сохранён." : "Не удалось записать настройки на диск.";
+    }
+
+    private static string NormalizeAppName(string text) => AppCommandNames.Normalize(text);
+
+    private IReadOnlyList<AppCommand> MatchAppCommands(string target, bool allowApproximate) =>
+        AppCommandNames.Match((settings.AppCommands ?? []).Where(item => item.BuiltInCommand is null && item.ExePath.Length > 0), target, allowApproximate);
+
+    private void ChangeAvatarAppearance(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (IsLoaded)
+            avatar?.SetAppearance(AvatarOpacity.Value, AvatarSize.Value);
+    }
+
+    private void ChangeChimeEnabled(object sender, RoutedEventArgs e)
+    {
+        if (IsLoaded)
+            SaveSettings();
+    }
+
+    private void ChangeNikaVoice(object sender, RoutedEventArgs e) => SaveNikaVoiceSettings();
+
+    private void ChangeNikaVoiceVolume(object sender, RoutedPropertyChangedEventArgs<double> e) => SaveNikaVoiceSettings();
+
+    private void SaveNikaVoiceSettings()
+    {
+        if (!IsLoaded)
+            return;
+        settings = settings with { NikaVoiceEnabled = NikaVoiceEnabled.IsChecked == true, NikaVoiceVolume = NikaVoiceVolume.Value };
+        SaveSettings();
+    }
+
+    private void PreviewNikaVoice(object sender, RoutedEventArgs e) => PlayNikaListening();
+
+    private void PlayNikaListening() =>
+        nikaVoice.PlayListening(NikaVoiceVolume.Value, duration => voice?.IgnorePlayback(duration));
+
+    private void PreviewChime(object sender, RoutedEventArgs e)
+    {
+        chime.Play(ChimeVolume.Value);
+        SaveSettings();
+    }
+
+    private void SetAvatarVisibility(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded)
+            return;
+        settings = settings with { ShowAvatar = AvatarVisibility.IsChecked == true };
+        RefreshAvatarVisibility();
+        SaveSettings();
+    }
+
+    private void RefreshAvatarVisibility()
+    {
+        if (settings.ShowAvatar && !avatarSuppressed)
+        {
+            avatar ??= new AvatarWindow();
+            avatar.SetAppearance(AvatarOpacity.Value, AvatarSize.Value);
+            avatar.SetListening(avatarListening);
+            avatar.SetBusy(activeOperations > 0);
+            if (!avatar.IsVisible)
+                avatar.Show();
+        }
+        else
+            avatar?.Hide();
+    }
+
+    private void DragOverlay(object sender, MouseButtonEventArgs e)
+    {
+        if (e.LeftButton == MouseButtonState.Pressed)
+            DragMove();
+    }
+
+    private void ToggleMusic(object sender, RoutedEventArgs e)
+    {
+        musicVisible = !musicVisible || SettingsPanel.Visibility == Visibility.Visible;
+        SettingsPanel.Visibility = Visibility.Collapsed;
+        UpdateContentVisibility();
+    }
+
+    private void PickMusicFolder(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "Выбери папку с музыкой",
+            InitialDirectory = settings.MusicFolder ?? MusicWidget.DefaultFolder
+        };
+        if (dialog.ShowDialog(this) == true)
+            LoadMusicFolder(dialog.FolderName, save: true);
+    }
+
+    private void RefreshMusicFolder(object sender, RoutedEventArgs e) => LoadMusicFolder(settings.MusicFolder, save: false);
+
+    private void ResetMusicFolder(object sender, RoutedEventArgs e) => LoadMusicFolder(null, save: true);
+
+    private void LoadMusicFolder(string? folder, bool save)
+    {
+        string path = folder ?? MusicWidget.DefaultFolder;
+        MusicFolderPath.Text = settings.MusicFolder ?? MusicWidget.DefaultFolder;
+        if (MusicPlayer.LoadFolder(path, settings.MusicVolume) is { } error)
+        {
+            MusicFolderStatus.Text = error;
+            return;
+        }
+
+        MusicFolderPath.Text = path;
+        MusicFolderStatus.Text = "Треки из этой папки появятся в категории «Общая». Каждая подпапка станет отдельной категорией.";
+        if (save)
+        {
+            settings = settings with { MusicFolder = folder };
+            if (!SaveSettings())
+                MusicFolderStatus.Text = "Папка применена. Сохранить её в настройках не удалось.";
+        }
+    }
+
+    private void UpdateContentVisibility()
+    {
+        bool settingsOpen = SettingsPanel.Visibility == Visibility.Visible;
+        bool hasTabs = BrowserTabs.Items.Count > 1;
+        BrowserPanel.Visibility = !settingsOpen && hasTabs ? Visibility.Visible : Visibility.Collapsed;
+        WelcomePanel.Visibility = !settingsOpen && !hasTabs ? Visibility.Visible : Visibility.Collapsed;
+        MusicPlayer.Visibility = !settingsOpen && musicVisible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ChangeShortcut(object sender, KeyEventArgs e)
+    {
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (key is Key.Tab or Key.Escape)
+            return;
+        e.Handled = true;
+        var candidate = new Shortcut(key, Keyboard.Modifiers);
+        int virtualKey = KeyInterop.VirtualKeyFromKey(key);
+        bool functionKey = virtualKey is >= 0x70 and <= 0x7A;
+        if (key is Key.None or Key.LeftAlt or Key.RightAlt or Key.LeftCtrl or Key.RightCtrl
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin ||
+            virtualKey == 0 || (candidate.Modifiers == ModifierKeys.None && !functionKey))
+            return;
+
+        bool isRequest = ReferenceEquals(sender, RequestShortcut);
+        var previous = isRequest ? settings.Request : settings.Overlay;
+        var other = isRequest ? settings.Overlay : settings.Request;
+        if (candidate == other)
+        {
+            SettingsStatus.Text = "Это сочетание уже назначено другому действию.";
+            return;
+        }
+
+        int id = isRequest ? RequestHotkey : OverlayHotkey;
+        bool registered = isRequest ? requestRegistered : overlayRegistered;
+        if (candidate == previous && registered)
+            return;
+        if (registered && source is { IsDisposed: false })
+            UnregisterHotKey(source.Handle, id);
+
+        bool changed = RegisterShortcut(id, candidate);
+        bool active = changed || RegisterShortcut(id, previous);
+        if (isRequest)
+            requestRegistered = active;
+        else
+            overlayRegistered = active;
+
+        if (changed)
+        {
+            settings = isRequest ? settings with { Request = candidate } : settings with { Overlay = candidate };
+            SettingsStatus.Text = SaveSettings() ? "Сочетание сохранено." : "Сочетание действует до закрытия. Сохранить настройки не удалось.";
+        }
+        else
+            SettingsStatus.Text = "Windows не приняла сочетание. Попробуй другое.";
+        UpdateShortcutLabels();
+    }
+
+    private bool SaveSettings()
+    {
+        try
+        {
+            settings = settings with { Opacity = OverlayOpacity.Value, AvatarOpacity = AvatarOpacity.Value,
+                AvatarSize = AvatarSize.Value, ChimeEnabled = ChimeEnabled.IsChecked == true, ChimeVolume = ChimeVolume.Value };
+            settings.Save();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private IntPtr HandleMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message == HitTestMessage && WindowState == WindowState.Normal && IsVisible && PresentationSource.FromVisual(this) is not null)
+        {
+            long coordinates = lParam.ToInt64();
+            Point position = PointFromScreen(new Point(unchecked((short)coordinates), unchecked((short)(coordinates >> 16))));
+            int edge = ResizeHit(position);
+            if (edge != 0)
+            {
+                handled = true;
+                return new IntPtr(edge);
+            }
+        }
+        if (message != HotkeyMessage)
+            return IntPtr.Zero;
+
+        switch (wParam.ToInt32())
+        {
+            case RequestHotkey:
+                ShowRequest();
+                handled = true;
+                break;
+            case OverlayHotkey:
+                if (IsVisible)
+                    Hide();
+                else
+                    ShowOverlay();
+                handled = true;
+                break;
+            case AvatarHotkey:
+                ToggleAvatar();
+                handled = true;
+                break;
+        }
+        return IntPtr.Zero;
+    }
+
+    private int ResizeHit(Point point)
+    {
+        const double edge = 8;
+        const double corner = 18;
+        bool left = point.X < edge, right = point.X >= ActualWidth - edge;
+        bool top = point.Y < edge, bottom = point.Y >= ActualHeight - edge;
+        if ((top && point.X < corner) || (left && point.Y < corner)) return 13; // HTTOPLEFT
+        if ((top && point.X >= ActualWidth - corner) || (right && point.Y < corner)) return 14; // HTTOPRIGHT
+        if ((bottom && point.X < corner) || (left && point.Y >= ActualHeight - corner)) return 16; // HTBOTTOMLEFT
+        if ((bottom && point.X >= ActualWidth - corner) || (right && point.Y >= ActualHeight - corner)) return 17; // HTBOTTOMRIGHT
+        if (left) return 10;
+        if (right) return 11;
+        if (top) return 12;
+        return bottom ? 15 : 0;
+    }
+
+    private void OpenRequest(object sender, RoutedEventArgs e) => ShowRequest();
+
+    private void ShowRequest(bool focus = true)
+    {
+        if (request is null)
+        {
+            request = new RequestWindow(RunCommandAsync, SuggestConfiguredCommands);
+            request.ShowActivated = focus;
+            request.Closed += (_, _) => { request = null; StopListening(); };
+            request.Show();
+            SetAvatarListening(true);
+            if (ChimeEnabled.IsChecked == true)
+                chime.Play(ChimeVolume.Value);
+        }
+        if (focus)
+            request.FocusInput();
+        if (voice is not null && (focus || voiceDeadline == 0))
+            ArmListening();
+    }
+
+    private void ArmListening()
+    {
+        SetAvatarListening(true);
+        voiceDeadline = Environment.TickCount64 + 8000;
+        listenTimeout.Stop();
+        listenTimeout.Start();
+        request?.ShowListening(true);
+    }
+
+    private void StopListening()
+    {
+        commandRecognition?.Cancel();
+        commandRecognition = null;
+        SetAvatarListening(false);
+        voiceDeadline = 0;
+        wakeUtterance = false;
+        listenTimeout.Stop();
+        request?.ShowListening(false);
+    }
+
+    private void SetAvatarListening(bool listening)
+    {
+        avatarListening = listening;
+        avatar?.SetListening(listening);
+    }
+
+    private async void ChangeVoiceEnabled(object sender, RoutedEventArgs e) => await RestartVoiceAsync();
+
+    private void LoadMicrophones()
+    {
+        string id = settings.MicrophoneId ?? string.Empty;
+        var devices = VoiceInput.ListMicrophones().ToList();
+        var selected = devices.FirstOrDefault(device => device.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        if (selected is null)
+        {
+            string name = id.Split('|')[0];
+            selected = new VoiceMicrophone(id, $"{name} (недоступен)", null);
+            devices.Add(selected);
+        }
+        updatingMicrophones = true;
+        try
+        {
+            VoiceMicrophonePicker.ItemsSource = devices;
+            VoiceMicrophonePicker.SelectedItem = selected;
+        }
+        finally { updatingMicrophones = false; }
+    }
+
+    private async void RefreshMicrophoneList(object sender, RoutedEventArgs e)
+    {
+        LoadMicrophones();
+        if (VoiceEnabled.IsChecked == true)
+            await RestartVoiceAsync();
+    }
+
+    private async void ChangeMicrophone(object sender, SelectionChangedEventArgs e)
+    {
+        if (updatingMicrophones || VoiceMicrophonePicker.SelectedItem is not VoiceMicrophone selected)
+            return;
+        settings = settings with { MicrophoneId = selected.Id };
+        SaveSettings();
+        if (VoiceEnabled.IsChecked == true)
+            await RestartVoiceAsync();
+    }
+
+    private async Task RestartVoiceAsync()
+    {
+        int generation = ++voiceGeneration;
+        voice?.Dispose();
+        voice = null;
+        StopListening();
+        if (VoiceEnabled.IsChecked != true)
+        {
+            VoiceStatus.Text = "Микрофон выключен.";
+            if (settings.VoiceEnabled)
+            {
+                settings = settings with { VoiceEnabled = false };
+                SaveSettings();
+            }
+            return;
+        }
+        if (VoiceMicrophonePicker.SelectedItem is not VoiceMicrophone { DeviceNumber: int deviceNumber })
+        {
+            VoiceStatus.Text = "Выбранный микрофон недоступен. Подключи его, нажми «Обновить» или выбери другой.";
+            return;
+        }
+        if (VoiceInput.FindModel() is not { } model)
+        {
+            VoiceEnabled.IsChecked = false;
+            VoiceStatus.Text = "Русская модель Vosk не найдена. Помести vosk-model-small-ru-0.22 в папку models.";
+            return;
+        }
+
+        VoiceStatus.Text = "Загружаю модель…";
+        VoiceInput? input = null;
+        try
+        {
+            input = await Task.Run(() => new VoiceInput(model, deviceNumber));
+            if (generation != voiceGeneration)
+            {
+                input.Dispose();
+                return;
+            }
+            commandRecognizer = WhisperCommandRecognizer.Find();
+            input.Transcript += (text, final, alternatives, audio) => Dispatcher.InvokeAsync(() =>
+            {
+                if (generation == voiceGeneration)
+                    HandleTranscript(final ? PreferKnownCommand(text, alternatives) : text, final, audio);
+            });
+            input.Failed += error => Dispatcher.InvokeAsync(() => ReportVoiceError(generation, error));
+            input.Start();
+            voice = input;
+            settings = settings with { VoiceEnabled = true };
+            SaveSettings();
+            VoiceStatus.Text = commandRecognizer is null
+                ? "Распознавание Vosk. Для Whisper установи локальную модель и движок."
+                : "Микрофон включён. Команды распознаёт Whisper large-v3-turbo.";
+        }
+        catch (Exception error)
+        {
+            input?.Dispose();
+            ReportVoiceError(generation, error);
+        }
+    }
+
+    private string PreferKnownCommand(string first, IReadOnlyList<string> alternatives)
+    {
+        var primary = CommandText.Parse(first);
+        if (IsRecognizedMediaOrSequence(first) || IsKnownLaunch(primary))
+            return first;
+        bool firstHasWake = CommandText.TryStripWake(first, out _);
+        foreach (string alternative in alternatives.Skip(1))
+        {
+            var parsed = CommandText.Parse(alternative);
+            if (IsKnownLaunch(parsed) &&
+                (primary.Kind == CommandKind.Open || primary.Kind == CommandKind.StartGame) &&
+                CommandText.TryStripWake(alternative, out _) == firstHasWake)
+                return alternative;
+        }
+        return first;
+    }
+
+    private bool IsKnownLaunch(CommandText command) => IsBuiltInLaunch(command) ||
+        (command.Kind == CommandKind.Open && MatchAppCommands(command.Argument, allowApproximate: true).Count == 1);
+
+    private static bool IsBuiltInLaunch(CommandText command) => command switch
+    {
+        { Kind: CommandKind.StartGame, Argument: "Deadlock" or "Counter-Strike 2" } => true,
+        { Kind: CommandKind.Open, Argument: "Steam" or "YouTube" or "GitHub" or "Discord" or "v2RayTun" or "Radmin VPN" } => true,
+        _ => false
+    };
+
+    private void ReportVoiceError(int generation, Exception error)
+    {
+        if (generation != voiceGeneration)
+            return;
+        VoiceEnabled.IsChecked = false;
+        VoiceStatus.Text = $"Не удалось включить распознавание: {error.Message}";
+    }
+
+    private async void HandleTranscript(string text, bool final, byte[]? audio)
+    {
+        if (answerWindow is { } answer &&
+            NormalizeAppName(text) is "стоп" or "стой" or "никастоп" or "никастой")
+        {
+            answer.Close();
+            return;
+        }
+        if (commandRecognition is not null)
+            return;
+        bool wake = CommandText.TryStripWake(text, out string remainder);
+        if (wake)
+        {
+            wakeUtterance = true;
+            ShowRequest(focus: false);
+            text = remainder;
+        }
+        if (voiceDeadline <= Environment.TickCount64 || request is null)
+            return;
+        if (!final)
+        {
+            request.ShowTranscript(text);
+            return;
+        }
+        if (text.Length == 0 && (wake || audio is null || commandRecognizer is null))
+        {
+            if (wake || wakeUtterance)
+            {
+                wakeUtterance = false;
+                ArmListening();
+                if (wake && NikaVoiceEnabled.IsChecked == true)
+                    PlayNikaListening();
+            }
+            return;
+        }
+        RequestWindow target = request;
+        bool verifyWake = wakeUtterance && !wake;
+        StopListening();
+        if (audio is not null && commandRecognizer is { } whisper)
+        {
+            using var recognition = new CancellationTokenSource();
+            commandRecognition = recognition;
+            BeginActivity();
+            target.ShowVoiceStatus("Распознаю команду…");
+            try
+            {
+                string refined = await Task.Run(() => whisper.RecognizeAsync(audio, recognition.Token));
+                bool confirmedWake = CommandText.TryStripWake(refined, out string command);
+                if (confirmedWake)
+                    refined = command;
+                if (string.IsNullOrWhiteSpace(refined) || (verifyWake && !confirmedWake))
+                {
+                    if (!recognition.IsCancellationRequested)
+                    {
+                        target.ShowTranscript(string.Empty);
+                        ArmListening();
+                    }
+                    return;
+                }
+                if (IsRecognizedMediaOrSequence(text) && !IsRecognizedMediaOrSequence(refined) &&
+                    CommandText.Parse(refined).Kind == CommandKind.Question)
+                    refined = text;
+                if (!IsRecognizedMediaOrSequence(refined) && CommandText.GetExplicitOpenTarget(text) is not null &&
+                    CommandText.Parse(refined).Kind is CommandKind.Question or CommandKind.Search)
+                {
+                    if (!recognition.IsCancellationRequested)
+                    {
+                        target.ShowTranscript(text);
+                        ArmListening();
+                        target.ShowVoiceStatus("Не расслышала, что открыть. Повтори название вместе с «открой».");
+                    }
+                    return;
+                }
+                if (CommandText.Parse(text).Kind == CommandKind.CloseApp &&
+                    CommandText.Parse(refined).Kind != CommandKind.CloseApp)
+                {
+                    if (!recognition.IsCancellationRequested)
+                    {
+                        target.ShowTranscript(text);
+                        ArmListening();
+                        target.ShowVoiceStatus("Уточни команду. Например, «Закрой Steam».");
+                    }
+                    return;
+                }
+                text = refined;
+            }
+            catch (Exception) when (!recognition.IsCancellationRequested)
+            {
+                if (verifyWake || string.IsNullOrWhiteSpace(text))
+                {
+                    ArmListening();
+                    return;
+                }
+                VoiceStatus.Text = "Whisper не обработал команду. Использован результат Vosk.";
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            finally
+            {
+                if (commandRecognition == recognition)
+                    commandRecognition = null;
+                EndActivity();
+            }
+            if (recognition.IsCancellationRequested || request != target)
+                return;
+        }
+        else if (verifyWake)
+        {
+            ArmListening();
+            return;
+        }
+        await target.SubmitTranscriptAsync(text);
+    }
+
+    private void ShowMusicPlayer()
+    {
+        musicVisible = true;
+        SettingsPanel.Visibility = Visibility.Collapsed;
+        UpdateContentVisibility();
+        Show();
+    }
+
+    private async Task<string?> RunCommandAsync(string command)
+    {
+        BeginActivity();
+        try
+        {
+            return await ExecuteCommandAsync(command, _ => { });
+        }
+        finally
+        {
+            EndActivity();
+        }
+    }
+
+    private void BeginActivity()
+    {
+        activeOperations++;
+        avatar?.SetBusy(true);
+    }
+
+    private void EndActivity()
+    {
+        if (--activeOperations == 0)
+            avatar?.SetBusy(false);
+    }
+
+    private async Task<string?> ExecuteCommandAsync(string command, Action<AppCommand?> onMatched, bool allowSequences = true)
+    {
+        if (CommandText.TryStripWake(command, out string spoken))
+            command = spoken;
+        if (allowSequences && FindCommandSequence(command) is { } sequence)
+        {
+            onMatched(sequence.Command);
+            return await RunCommandStepsAsync(sequence.Command.Steps!, sequence.Argument);
+        }
+        command = ResolveMediaAlias(command, out AppCommand? mediaCommand);
+        if (TryVideoQuery(command, out string videoQuery))
+        {
+            onMatched(mediaCommand);
+            return await OpenVideoSearchAsync(videoQuery);
+        }
+        if (TryMusicSearchQuery(command, out string musicSearch))
+        {
+            onMatched(mediaCommand);
+            MusicPlayer.ShowMusicSearch(musicSearch);
+            return null;
+        }
+        if (IsHideOverlayCommand(command))
+        {
+            onMatched(null);
+            HideAllOverlayWindows();
+            return null;
+        }
+        if (MusicCommand.Parse(command) is { } music)
+        {
+            onMatched(mediaCommand);
+            if (music.Action == MusicAction.Show)
+                ShowMusicPlayer();
+            return MusicPlayer.Run(music.Action, music.Argument);
+        }
+        var overrides = (settings.AppCommands ?? []).Where(item => item.BuiltInCommand is not null).ToArray();
+        string? openTarget = CommandText.GetExplicitOpenTarget(command);
+        var renamed = AppCommandNames.Match(overrides, command, allowApproximate: false);
+        if (renamed.Count == 0 && openTarget is not null)
+            renamed = AppCommandNames.Match(overrides, openTarget, allowApproximate: true);
+        if (renamed.Count > 1)
+            return $"Уточни название: {string.Join(", ", renamed.Select(item => item.Name))}.";
+        if (renamed.Count == 1)
+        {
+            if (renamed[0].ExePath.Length > 0)
+            {
+                onMatched(renamed[0]);
+                return await LaunchCustomAppAsync(renamed[0]);
+            }
+            command = renamed[0].BuiltInCommand!;
+        }
+        var parsed = CommandText.Parse(command);
+        string target = parsed.Argument;
+        if (parsed.Kind is CommandKind.Open or CommandKind.StartGame &&
+            CommandText.GetExplicitOpenTarget(command) is { Length: > 0 } spokenName)
+        {
+            var custom = MatchAppCommands(spokenName, allowApproximate: !IsBuiltInLaunch(parsed));
+            if (custom.Count == 0 && parsed.Kind == CommandKind.Open && spokenName != target)
+                custom = MatchAppCommands(target, allowApproximate: false);
+            if (custom.Count == 1)
+            {
+                onMatched(custom[0]);
+                return await LaunchCustomAppAsync(custom[0]);
+            }
+            if (custom.Count > 1)
+                return $"Уточни название: {string.Join(", ", custom.Select(item => item.Name))}.";
+        }
+        var configured = overrides.FirstOrDefault(item => CommandText.Parse(item.BuiltInCommand!) == parsed) ??
+            overrides.FirstOrDefault(item => CommandText.Parse(item.BuiltInCommand!) == new CommandText(parsed.Kind, ""));
+        onMatched(configured);
+        if (configured is { ExePath.Length: > 0 } && CommandText.Parse(configured.BuiltInCommand!) == parsed)
+            return await LaunchCustomAppAsync(configured);
+        if (parsed.Kind == CommandKind.CloseApp)
+            return await CloseRunningAppAsync(target);
+        if (parsed.Kind == CommandKind.OpenBrowser)
+            return OpenActiveTabInDefaultBrowser();
+        if (parsed.Kind == CommandKind.SelectTab)
+            return SelectNamedTab(target);
+        if (parsed is { Kind: CommandKind.Open, Argument: "Steam" })
+        {
+            if (await TryBringRunningAppToFrontAsync("steam"))
+                return null;
+            return await StartSteamAsync();
+        }
+
+        if (parsed.Kind == CommandKind.StartGame)
+            return await LaunchGameAsync(target);
+
+        Uri destination;
+        if (parsed is { Kind: CommandKind.Open, Argument: "YouTube" })
+            destination = new Uri("https://www.youtube.com/");
+        else if (parsed is { Kind: CommandKind.Open, Argument: "GitHub" })
+            destination = new Uri("https://github.com/");
+        else if (parsed.Kind == CommandKind.Open)
+        {
+            if (target.Length == 0)
+                return "Укажи, какое приложение открыть.";
+            if (await TryBringRunningAppToFrontAsync(target) || TryOpenStartMenuApp(target))
+                return null;
+            return $"Не нашла приложение «{target}». Проверь название.";
+        }
+        else
+        {
+            if (target.Length == 0)
+            {
+                return parsed.Kind switch
+                {
+                    CommandKind.Search => "Скажи, что искать: «Погугли погоду».",
+                    CommandKind.Question => "Скажи, какой у тебя вопрос.",
+                    _ => "Введи команду или вопрос."
+                };
+            }
+            destination = new Uri(Google, "search?q=" + Uri.EscapeDataString(target));
+        }
+
+        if (parsed.Kind == CommandKind.Question)
+        {
+            _ = ShowGoogleAnswerAsync(destination, target);
+            return null;
+        }
+        Show();
+        Activate();
+        await AddTabAsync(destination);
+        return null;
+    }
+
+    private async Task ShowGoogleAnswerAsync(Uri destination, string question)
+    {
+        answerWindow?.Close();
+        using var cancellation = new CancellationTokenSource();
+        var card = new AnswerWindow(() =>
+        {
+            Show();
+            Activate();
+            _ = AddTabAsync(destination);
+        });
+        answerWindow = card;
+        card.Closed += (_, _) =>
+        {
+            cancellation.Cancel();
+            nikaVoice.Dispose();
+            if (answerWindow == card)
+                answerWindow = null;
+        };
+        card.Show();
+        GoogleOverview? overview = null;
+        using (var lookup = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token))
+        {
+            lookup.CancelAfter(TimeSpan.FromSeconds(18));
+            try
+            {
+                var environment = await GetBrowserEnvironmentAsync().WaitAsync(lookup.Token);
+                overview = await GoogleAnswer.FindAsync(destination, question, environment, lookup.Token);
+            }
+            catch (Exception error) when (error is OperationCanceledException or InvalidOperationException or
+                                          System.Runtime.InteropServices.COMException or System.Text.Json.JsonException)
+            {
+                System.Diagnostics.Debug.WriteLine(error.Message);
+            }
+        }
+        if (!cancellation.IsCancellationRequested)
+        {
+            string? text = overview?.Text;
+            card.SetAnswer(text ?? "Не удалось найти обзор, подходящий к вопросу. Можно открыть результаты поиска.",
+                overview?.Images ?? []);
+            if (text is not null && NikaVoiceEnabled.IsChecked == true && NikaVoiceVolume.Value > 0)
+                await nikaVoice.SpeakAsync(text, NikaVoiceVolume.Value, duration =>
+                    card.CloseAfter(duration + TimeSpan.FromSeconds(2)));
+            if (!cancellation.IsCancellationRequested && (text is null || !card.HasCloseTimer))
+                card.CloseAfter(TimeSpan.FromSeconds(15));
+        }
+        await Task.Delay(Timeout.Infinite, cancellation.Token).ContinueWith(_ => { }, TaskScheduler.Default);
+    }
+
+    private async Task<string?> LaunchCustomAppAsync(AppCommand command)
+    {
+        string path = command.ExePath;
+        if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+            return $"Файл для «{command.Name}» недоступен. Проверь путь в настройках.";
+        if (await TryBringRunningAppToFrontAsync(Path.GetFileNameWithoutExtension(path)))
+            return null;
+        try
+        {
+            using Process? app = Process.Start(new ProcessStartInfo(path)
+            {
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(path)!
+            });
+            Hide();
+            return null;
+        }
+        catch (Win32Exception)
+        {
+            return $"Не удалось запустить «{command.Name}».";
+        }
+    }
+
+    private string? SelectNamedTab(string name)
+    {
+        if (name.Length == 0)
+            return "Назови вкладку, которую нужно открыть.";
+        var matches = tabTitles.Where(pair => pair.Value.Label.Text.Equals(name, StringComparison.OrdinalIgnoreCase))
+            .Select(pair => pair.Key).ToArray();
+        if (matches.Length != 1)
+            return matches.Length == 0 ? $"Вкладка «{name}» не найдена." : $"Есть несколько вкладок «{name}». Переименуй нужную.";
+
+        SettingsPanel.Visibility = Visibility.Collapsed;
+        BrowserTabs.SelectedItem = matches[0];
+        UpdateContentVisibility();
+        ShowOverlay();
+        return null;
+    }
+
+    private string? OpenActiveTabInDefaultBrowser()
+    {
+        if (!TryWebUri(ActiveBrowser?.CoreWebView2?.Source ?? string.Empty, out var address))
+            return "Открой страницу во вкладке Ники и попробуй снова.";
+
+        try
+        {
+            using Process? browser = Process.Start(new ProcessStartInfo(address.AbsoluteUri) { UseShellExecute = true });
+            Hide();
+            return null;
+        }
+        catch (Win32Exception)
+        {
+            return "Не удалось открыть страницу в браузере Windows.";
+        }
+    }
+
+    private async Task<string?> LaunchGameAsync(string game)
+    {
+            if (game.Length == 0)
+                return "Назови игру, которую нужно запустить.";
+            if (await TryBringRunningAppToFrontAsync(game == "Counter-Strike 2" ? "cs2" : game))
+                return null;
+            var matches = await Task.Run(() => SteamGames.FindInstalled(game));
+            return matches.Count switch
+            {
+                1 => await StartSteamAsync(matches[0]),
+                0 => $"В установленных играх Steam не найдено «{game}». Проверь название в библиотеке.",
+                _ => $"В Steam найдено несколько игр с названием «{game}»."
+            };
+    }
+
+    private async Task<string?> StartSteamAsync(string? gameId = null)
+    {
+        try
+        {
+            if (SteamGames.FindClient() is not { } executable)
+                return "Не удалось найти Steam. Проверь, установлен ли он.";
+            if (SteamGames.IsConfiguredToRunAsAdministrator(executable))
+                return await StartSteamInAdminSessionAsync(gameId);
+            var start = new ProcessStartInfo(executable)
+            {
+                WorkingDirectory = Path.GetDirectoryName(executable)!
+            };
+            if (gameId is null)
+                start.ArgumentList.Add("steam://open/main");
+            else
+            {
+                start.ArgumentList.Add("-applaunch");
+                start.ArgumentList.Add(gameId);
+            }
+            try
+            {
+                Process.Start(start)?.Dispose();
+            }
+            catch (Win32Exception error) when (error.NativeErrorCode == 740)
+            {
+                return await StartSteamInAdminSessionAsync(gameId);
+            }
+            Hide();
+            return null;
+        }
+        catch (Win32Exception error) when (error.NativeErrorCode == 1223)
+        {
+            return "Запуск Steam отменён в окне Windows.";
+        }
+        catch (Win32Exception)
+        {
+            return "Не удалось открыть Steam. Проверь, установлен ли он.";
+        }
+    }
+
+    private async Task<string?> StartSteamInAdminSessionAsync(string? gameId)
+    {
+        uint id = gameId is null ? 0 : uint.Parse(gameId, System.Globalization.CultureInfo.InvariantCulture);
+        int result = await adminSession.SendAsync(0, id);
+        if (result != 0)
+            return result == WindowClose.AccessDenied
+                ? "Для запуска Steam подтверди права при следующем запуске Ники."
+                : $"Не удалось открыть Steam. Код Windows: {result}.";
+        Hide();
+        return null;
+    }
+
+    private async Task<bool> TryBringRunningAppToFrontAsync(string name)
+    {
+        IntPtr window = FindRunningAppWindow(name);
+        if (window == IntPtr.Zero)
+            return false;
+
+        if (IsIconic(window))
+        {
+            ShowWindowAsync(window, 9); // SW_RESTORE
+            for (int i = 0; i < 10 && IsIconic(window); i++)
+                await Task.Delay(40);
+            if (IsIconic(window))
+                return false;
+        }
+
+        bool overlayWasVisible = IsVisible;
+        if (overlayWasVisible)
+            Hide();
+        if (SetForegroundWindow(window))
+            return true;
+
+        // Windows can reject focus requests from a background voice command.
+        // Raise the window without stealing focus, then restore its original topmost setting.
+        const int extendedStyle = -20;
+        const int topmostStyle = 0x00000008;
+        const uint flags = 0x0001 | 0x0002 | 0x0010 | 0x0040; // Keep size, position and focus. Show window.
+        bool wasTopmost = (GetWindowLong(window, extendedStyle) & topmostStyle) != 0;
+        if (SetWindowPos(window, new IntPtr(-1), 0, 0, 0, 0, flags))
+        {
+            if (!wasTopmost)
+                SetWindowPos(window, new IntPtr(-2), 0, 0, 0, 0, flags);
+            return true;
+        }
+        if (overlayWasVisible)
+            Show();
+        return false;
+    }
+
+    private static IntPtr FindRunningAppWindow(string name)
+    {
+        IntPtr titleMatch = IntPtr.Zero;
+        IntPtr processMatch = IntPtr.Zero;
+        bool isSteam = name.Equals("steam", StringComparison.OrdinalIgnoreCase);
+        EnumWindows((window, _) =>
+        {
+            if (!IsWindowVisible(window) || GetWindow(window, 4) != IntPtr.Zero) // Skip owned popups.
+                return true;
+            GetWindowThreadProcessId(window, out uint processId);
+            if (processId == 0 || processId == Environment.ProcessId)
+                return true;
+            var title = new StringBuilder(256);
+            if (GetWindowText(window, title, title.Capacity) == 0)
+                return true;
+            try
+            {
+                using var process = Process.GetProcessById((int)processId);
+                bool matchesTitle = title.ToString().Equals(name, StringComparison.OrdinalIgnoreCase);
+                if (isSteam)
+                {
+                    if (matchesTitle && process.ProcessName is "steam" or "steamwebhelper")
+                    {
+                        titleMatch = window;
+                        return false;
+                    }
+                }
+                else if (matchesTitle)
+                {
+                    titleMatch = window;
+                    return false;
+                }
+                else if (processMatch == IntPtr.Zero && process.ProcessName.Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    processMatch = window;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+            {
+                // The application may have closed while its windows were being enumerated.
+            }
+            return true;
+        }, IntPtr.Zero);
+        return titleMatch != IntPtr.Zero ? titleMatch : processMatch;
+    }
+
+    private async Task<string?> CloseRunningAppAsync(string target, string? explicitPath = null)
+    {
+        if (string.IsNullOrWhiteSpace(target))
+            return "Назови приложение, которое нужно закрыть.";
+
+        var configured = explicitPath is null
+            ? AppCommandNames.Match((settings.AppCommands ?? []).Where(item => item.ExePath.Length > 0), target, allowApproximate: true)
+            : [];
+        if (configured.Count > 1)
+            return $"Уточни название: {string.Join(", ", configured.Select(item => item.Name))}.";
+
+        string? expectedPath = explicitPath ?? configured.FirstOrDefault()?.ExePath;
+        string expectedName = expectedPath is null
+            ? CommandText.GetCloseProcessName(target)
+            : Path.GetFileNameWithoutExtension(expectedPath);
+        if (expectedName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            expectedName = expectedName[..^4];
+        string name = NormalizeAppName(expectedName);
+        string spoken = NormalizeAppName(target);
+        var matches = new List<(IntPtr Window, uint ProcessId, string Title, int Rank)>();
+        EnumWindows((window, _) =>
+        {
+            if (!IsWindowVisible(window) || GetWindow(window, 4) != IntPtr.Zero)
+                return true;
+            GetWindowThreadProcessId(window, out uint processId);
+            if (processId == 0 || processId == Environment.ProcessId)
+                return true;
+            var title = new StringBuilder(512);
+            if (GetWindowText(window, title, title.Capacity) == 0)
+                return true;
+
+            string caption = title.ToString();
+            try
+            {
+                using var process = Process.GetProcessById((int)processId);
+                string? exe = null;
+                if (expectedPath is not null || NormalizeAppName(process.ProcessName) != name)
+                {
+                    try { exe = process.MainModule?.FileName; }
+                    catch (Win32Exception) { }
+                }
+                int rank = 0;
+                if (expectedPath is not null)
+                {
+                    if (exe?.Equals(expectedPath, StringComparison.OrdinalIgnoreCase) == true)
+                        rank = 4;
+                }
+                else if (spoken.Length > 0 && NormalizeAppName(caption) == spoken)
+                    rank = 4;
+                else if (name.Length > 0 && NormalizeAppName(caption) == name &&
+                         (NormalizeAppName(process.ProcessName) == name ||
+                          (name == "steam" && process.ProcessName == "steamwebhelper")))
+                    rank = 4;
+                else if (name.Length > 0 && NormalizeAppName(process.ProcessName) == name)
+                    rank = 3;
+                else if (spoken.Length >= 4 &&
+                    caption.Split([" - ", " — ", " | ", " – "], StringSplitOptions.RemoveEmptyEntries)
+                        .Any(part => NormalizeAppName(part) == spoken))
+                    rank = 2;
+                else if (exe is not null && spoken.Length >= 4)
+                {
+                    var info = FileVersionInfo.GetVersionInfo(exe);
+                    if (NormalizeAppName(info.ProductName ?? "") == spoken ||
+                        NormalizeAppName(info.FileDescription ?? "") == spoken)
+                        rank = 1;
+                }
+                if (rank > 0)
+                    matches.Add((window, processId, caption, rank));
+            }
+            catch (Exception error) when (error is Win32Exception or InvalidOperationException or ArgumentException or IOException)
+            {
+                // The window or its executable may have disappeared during enumeration.
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        if (matches.Count == 0)
+            return $"Не нашла открытое окно «{target}». Назови заголовок окна или добавь приложение в «Мои команды».";
+        int bestRank = matches.Max(match => match.Rank);
+        var best = matches.Where(match => match.Rank == bestRank).ToArray();
+        if (best.Length > 1)
+            return $"Нашла несколько окон. Назови нужное точнее: {string.Join(" · ", best.Select(match => match.Title).Distinct().Take(4))}.";
+        var selected = best[0];
+        int result = WindowClose.Request(selected.Window, selected.ProcessId);
+        if (result == WindowClose.AccessDenied)
+            result = await adminSession.SendAsync(selected.Window.ToInt64(), selected.ProcessId);
+        return result switch
+        {
+            0 => null,
+            WindowClose.WindowUnavailable => $"Окно «{selected.Title}» уже закрыто или изменилось.",
+            WindowClose.AccessDenied => $"Для закрытия окна «{selected.Title}» подтверди права при следующем запуске Ники.",
+            _ => $"Не удалось закрыть окно «{selected.Title}». Код Windows: {result}."
+        };
+    }
+
+    private bool TryOpenStartMenuApp(string name)
+    {
+        foreach (var folder in new[] { Environment.SpecialFolder.Programs, Environment.SpecialFolder.CommonPrograms })
+        {
+            string root = Environment.GetFolderPath(folder);
+            if (!Directory.Exists(root))
+                continue;
+
+            var shortcuts = Directory.EnumerateFiles(root, "*.lnk", new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+                AttributesToSkip = FileAttributes.ReparsePoint
+            });
+            try
+            {
+                foreach (string shortcut in shortcuts)
+                {
+                    if (!Path.GetFileNameWithoutExtension(shortcut).Equals(name, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    using Process? app = Process.Start(new ProcessStartInfo(shortcut) { UseShellExecute = true });
+                    Hide();
+                    return true;
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+            {
+                // Try the other Start menu if a shortcut or folder is inaccessible.
+            }
+        }
+        return false;
+    }
+
+    private async void OpenBrowserTab(object sender, RoutedEventArgs e) => await AddTabAsync(Google);
+
+    private async Task OpenMusicSearchSiteAsync(Uri destination)
+    {
+        ShowOverlay();
+        await AddTabAsync(destination);
+    }
+
+    private void CloseBrowserTab(TabItem tab)
+    {
+        int index = BrowserTabs.Items.IndexOf(tab);
+        bool wasSelected = ReferenceEquals(BrowserTabs.SelectedItem, tab);
+        BrowserTabs.Items.Remove(tab);
+        tabTitles.Remove(tab);
+        (tab.Tag as WebView2CompositionControl)?.Dispose();
+        if (wasSelected && BrowserTabs.Items.Count > 1)
+            BrowserTabs.SelectedIndex = Math.Min(index, BrowserTabs.Items.Count - 2);
+        UpdateContentVisibility();
+    }
+
+    private void KeepBrowserTabSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(e.Source, BrowserTabs) && BrowserTabs.Items.Count > 1 &&
+            ReferenceEquals(BrowserTabs.SelectedItem, NewTabSlot))
+        {
+            var previous = e.RemovedItems.OfType<TabItem>().FirstOrDefault(BrowserTabs.Items.Contains);
+            BrowserTabs.SelectedItem = previous ?? BrowserTabs.Items[BrowserTabs.Items.Count - 2];
+        }
+        if (ReferenceEquals(e.Source, BrowserTabs))
+        {
+            if (BrowserContent is { } content)
+                content.Content = (BrowserTabs.SelectedItem as TabItem)?.Tag;
+            UpdateBrowserAddress();
+        }
+    }
+
+    private WebView2CompositionControl? ActiveBrowser =>
+        (BrowserTabs.SelectedItem as TabItem)?.Tag as WebView2CompositionControl;
+
+    private void UpdateBrowserAddress()
+    {
+        if (BrowserAddress is { } address)
+        {
+            address.Text = ActiveBrowser?.Source?.AbsoluteUri ?? string.Empty;
+            address.ToolTip = null;
+        }
+    }
+
+    private void BrowserAddressKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            SubmitBrowserAddress();
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            UpdateBrowserAddress();
+        }
+    }
+
+    private void NavigateBrowserAddress(object sender, RoutedEventArgs e) => SubmitBrowserAddress();
+
+    private void SubmitBrowserAddress()
+    {
+        if (ActiveBrowser?.CoreWebView2 is not { } browser)
+            return;
+        var address = BrowserAddress;
+
+        string input = address.Text.Trim();
+        if (input.Length == 0)
+            return;
+        if (!TryWebUri(input, out var uri) &&
+            (input.Contains("://", StringComparison.Ordinal) || !TryWebUri("https://" + input, out uri)))
+        {
+            address.ToolTip = "Введите адрес страницы HTTP или HTTPS.";
+            address.SelectAll();
+            return;
+        }
+        address.ToolTip = null;
+        browser.Navigate(uri.AbsoluteUri);
+    }
+
+    private void BrowserBack(object sender, RoutedEventArgs e)
+    {
+        if (ActiveBrowser?.CoreWebView2 is { CanGoBack: true } browser)
+            browser.GoBack();
+    }
+
+    private void BrowserForward(object sender, RoutedEventArgs e)
+    {
+        if (ActiveBrowser?.CoreWebView2 is { CanGoForward: true } browser)
+            browser.GoForward();
+    }
+
+    private Task<CoreWebView2Environment> GetBrowserEnvironmentAsync() =>
+        browserEnvironment ??= CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "Browser"));
+
+    private async Task AddTabAsync(Uri destination)
+    {
+        BeginActivity();
+        try
+        {
+            await CreateBrowserTabAsync(destination);
+        }
+        finally
+        {
+            EndActivity();
+        }
+    }
+
+    private async Task CreateBrowserTabAsync(Uri destination)
+    {
+        var view = new WebView2CompositionControl();
+        var title = new TextBlock { Text = destination.Host, MaxWidth = 125, TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center };
+        var close = new Button { Content = "×", Background = System.Windows.Media.Brushes.Transparent,
+            Padding = new Thickness(5, 1, 5, 1), Margin = new Thickness(6, 0, 0, 0), ToolTip = "Закрыть вкладку" };
+        AutomationProperties.SetName(close, "Закрыть вкладку");
+        var header = new StackPanel { Orientation = Orientation.Horizontal };
+        header.Children.Add(title);
+        header.Children.Add(close);
+        var tab = new TabItem { Header = header, Tag = view, Style = (Style)FindResource("BrowserTab") };
+        var titleState = new TabTitle(title);
+        tabTitles.Add(tab, titleState);
+        header.ToolTip = "Правый клик — переименовать вкладку";
+        tab.PreviewMouseRightButtonUp += (_, args) =>
+        {
+            args.Handled = true;
+            RenameTab(tab, header, titleState);
+        };
+        close.Click += (_, _) => CloseBrowserTab(tab);
+        BrowserTabs.Items.Insert(BrowserTabs.Items.Count - 1, tab);
+        BrowserTabs.SelectedItem = tab;
+        SettingsPanel.Visibility = Visibility.Collapsed;
+        UpdateContentVisibility();
+
+        try
+        {
+            var environment = await GetBrowserEnvironmentAsync();
+            if (!BrowserTabs.Items.Contains(tab))
+                return;
+            await view.EnsureCoreWebView2Async(environment);
+            if (!BrowserTabs.Items.Contains(tab))
+                return;
+
+            var browser = view.CoreWebView2;
+            browser.Settings.IsWebMessageEnabled = false;
+            browser.Settings.IsStatusBarEnabled = false;
+            browser.SourceChanged += (_, _) =>
+            {
+                if (ReferenceEquals(ActiveBrowser, view))
+                    UpdateBrowserAddress();
+            };
+            browser.DocumentTitleChanged += (_, _) =>
+            {
+                if (!titleState.Renamed && !string.IsNullOrWhiteSpace(browser.DocumentTitle))
+                {
+                    title.Text = browser.DocumentTitle;
+                    title.ToolTip = browser.DocumentTitle;
+                }
+            };
+            browser.NavigationStarting += (sender, args) => args.Cancel = !TryWebUri(args.Uri, out _);
+            browser.NewWindowRequested += async (_, args) =>
+            {
+                args.Handled = true;
+                if (args.IsUserInitiated && TryWebUri(args.Uri, out var link))
+                    await AddTabAsync(link);
+            };
+            browser.Navigate(destination.AbsoluteUri);
+        }
+        catch (Exception ex) when (ex is WebView2RuntimeNotFoundException or COMException
+                                   or InvalidOperationException or OperationCanceledException
+                                   or UnauthorizedAccessException or IOException)
+        {
+            if (browserEnvironment?.IsFaulted == true)
+                browserEnvironment = null;
+            if (!BrowserTabs.Items.Contains(tab))
+                return;
+            tab.Tag = new TextBlock
+            {
+                Text = "Не удалось открыть вкладку. Проверь установку Microsoft Edge WebView2 Runtime.",
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(20)
+            };
+            if (ReferenceEquals(BrowserTabs.SelectedItem, tab))
+                BrowserContent.Content = tab.Tag;
+            view.Dispose();
+        }
+    }
+
+    private void RenameTab(TabItem tab, StackPanel header, TabTitle title)
+    {
+        if (header.Children[0] is TextBox)
+            return;
+        var editor = new TextBox { Text = title.Label.Text, Width = 145, MaxLength = 80,
+            Background = System.Windows.Media.Brushes.White };
+        AutomationProperties.SetName(editor, "Новое название вкладки");
+        void EndEdit()
+        {
+            if (header.Children.Contains(editor))
+            {
+                header.Children.Remove(editor);
+                header.Children.Insert(0, title.Label);
+            }
+        }
+        editor.LostKeyboardFocus += (_, _) => EndEdit();
+        editor.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                EndEdit();
+            }
+            if (e.Key != Key.Enter)
+                return;
+            e.Handled = true;
+            string name = string.Join(' ', editor.Text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            if (name.Length == 0 || tabTitles.Any(pair => !ReferenceEquals(pair.Key, tab) &&
+                pair.Value.Label.Text.Equals(name, StringComparison.OrdinalIgnoreCase)))
+            {
+                var notice = new ToolTip { Content = name.Length == 0 ? "Введи название вкладки." : "Вкладка с таким названием уже есть.",
+                    PlacementTarget = editor, IsOpen = true };
+                editor.ToolTip = notice;
+                editor.SelectAll();
+                return;
+            }
+            title.Renamed = true;
+            title.Label.Text = name;
+            title.Label.ToolTip = name;
+            EndEdit();
+        };
+        header.Children.Remove(title.Label);
+        header.Children.Insert(0, editor);
+        editor.Focus();
+        editor.SelectAll();
+    }
+
+    private static bool TryWebUri(string value, out Uri uri)
+    {
+        if (Uri.TryCreate(value, UriKind.Absolute, out var parsed) && parsed.Scheme is "https" or "http")
+        {
+            uri = parsed;
+            return true;
+        }
+        uri = null!;
+        return false;
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        scenarioLifetime.Cancel();
+        voiceGeneration++;
+        listenTimeout.Stop();
+        voice?.Dispose();
+        tray?.Dispose();
+        chime.Dispose();
+        nikaVoice.Dispose();
+        adminSession.Dispose();
+        musicSaveTimer.Stop();
+        MusicPlayer.Dispose();
+        SaveSettings();
+        if (source is { IsDisposed: false })
+        {
+            UnregisterHotKey(source.Handle, RequestHotkey);
+            UnregisterHotKey(source.Handle, OverlayHotkey);
+            UnregisterHotKey(source.Handle, AvatarHotkey);
+            source.RemoveHook(HandleMessage);
+        }
+        request?.Close();
+        avatar?.Close();
+        foreach (TabItem tab in BrowserTabs.Items)
+            (tab.Tag as WebView2CompositionControl)?.Dispose();
+        BrowserTabs.Items.Clear();
+        base.OnClosed(e);
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnregisterHotKey(IntPtr window, int id);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindowAsync(IntPtr window, int command);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr window);
+
+    private delegate bool EnumWindowCallback(IntPtr window, IntPtr state);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumWindows(EnumWindowCallback callback, IntPtr state);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr window, uint command);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder text, int capacity);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong(IntPtr window, int index);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+}

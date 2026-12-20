@@ -1,0 +1,312 @@
+<Window x:Class="NekoHelper.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:NekoHelper.App"
+        Title="Ника" Width="840" Height="560" MinWidth="460" MinHeight="300"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="None" ResizeMode="CanResize" AllowsTransparency="True" Background="Transparent"
+        Foreground="#E1E1E4" Topmost="True"
+        FontFamily="Segoe UI" FontSize="15">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#404249" />
+      <Setter Property="Foreground" Value="#E8E9EC" />
+      <Setter Property="Padding" Value="13,7" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="8"
+                    Padding="{TemplateBinding Padding}" BorderThickness="1" BorderBrush="Transparent">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#535660" /></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#646875" /></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#A8B0C0" /></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="OpacitySlider" TargetType="Slider" BasedOn="{StaticResource {x:Type Slider}}">
+      <Setter Property="Minimum" Value="0.35" />
+      <Setter Property="Maximum" Value="1" />
+    </Style>
+    <Style x:Key="SettingsCategory" TargetType="RadioButton">
+      <Setter Property="Foreground" Value="#CBCDD5" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="RadioButton">
+            <Border x:Name="Row" Padding="12,9" Margin="0,0,0,4" CornerRadius="8" Background="Transparent">
+              <ContentPresenter />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#404249" /></Trigger>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Row" Property="Background" Value="#4D515D" /></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="#A8B0C0" /><Setter TargetName="Row" Property="BorderThickness" Value="1" /></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="BrowserTab" TargetType="TabItem">
+      <Setter Property="Foreground" Value="#C7CAD3" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TabItem">
+            <Border x:Name="TabSurface" CornerRadius="9" Margin="0,0,4,4" Padding="9,3"
+                    Background="#353740" BorderBrush="Transparent" BorderThickness="1">
+              <ContentPresenter ContentSource="Header" VerticalAlignment="Center" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="TabSurface" Property="Background" Value="#444752" /></Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="TabSurface" Property="Background" Value="#505460" />
+                <Setter Property="Foreground" Value="#F1F2F5" />
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="TabSurface" Property="BorderBrush" Value="#A8B0C0" /></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Border Background="#28292D" BorderBrush="#53555D" BorderThickness="1" CornerRadius="20" Padding="20">
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+    <DockPanel>
+      <Button DockPanel.Dock="Right" Content="✕" Click="HideOverlay" Padding="10,3"
+              ToolTip="Скрыть оверлей" AutomationProperties.Name="Скрыть оверлей" />
+      <Button DockPanel.Dock="Right" x:Name="FullScreenButton" Content="□" ToolTip="На весь экран · F11" Click="ToggleFullScreen" Padding="9,3" Margin="0,0,5,0" />
+      <Button DockPanel.Dock="Left" Content="Настройки" Click="ToggleSettings" Padding="10,3" Margin="0,0,12,0" />
+      <Button DockPanel.Dock="Left" Content="Музыка" Click="ToggleMusic" Padding="10,3" Margin="0,0,12,0" />
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0">
+        <Label Content="_Прозрачность" Target="{Binding ElementName=OverlayOpacity}" Foreground="#E1E1E4" />
+        <Slider x:Name="OverlayOpacity" Style="{StaticResource OpacitySlider}" Width="130"
+                Value="0.96" VerticalAlignment="Center" />
+        <TextBlock Width="46" TextAlignment="Right" VerticalAlignment="Center"
+                   Text="{Binding ElementName=OverlayOpacity, Path=Value, StringFormat=P0}" />
+      </StackPanel>
+      <Border Background="Transparent" MouseLeftButtonDown="DragOverlay"
+              ToolTip="Перетащить оверлей" />
+    </DockPanel>
+    <StackPanel x:Name="WelcomePanel" Grid.Row="1" VerticalAlignment="Center">
+      <TextBlock Text="Ника" FontSize="32" FontWeight="SemiBold" />
+      <TextBlock Margin="0,8,0,0" Foreground="#BCBEC5"
+                 Text="Открой панель, чтобы попробовать текстовый ввод." />
+      <Button Content="Открыть панель" Click="OpenRequest" HorizontalAlignment="Left"
+              Background="#41434A" Foreground="#E1E1E4" Padding="14,5" Margin="0,16,0,0" />
+      <Button Content="Открыть браузер" Click="OpenBrowserTab" HorizontalAlignment="Left" Margin="0,8,0,0" />
+    </StackPanel>
+    <DockPanel x:Name="BrowserPanel" Grid.Row="1" Margin="0,12" Visibility="Collapsed">
+      <TabControl x:Name="BrowserTabs" DockPanel.Dock="Top" Background="#202126" BorderThickness="0" Padding="0"
+                  SelectionChanged="KeepBrowserTabSelected">
+        <TabControl.Template>
+          <ControlTemplate TargetType="TabControl">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                          Focusable="False">
+              <TabPanel IsItemsHost="True" />
+            </ScrollViewer>
+          </ControlTemplate>
+        </TabControl.Template>
+        <TabItem x:Name="NewTabSlot" Style="{StaticResource BrowserTab}" Focusable="False" IsTabStop="False">
+          <TabItem.Header>
+            <Button Content="+" Click="OpenBrowserTab" Padding="7,1" FontSize="18"
+                    Background="Transparent" ToolTip="Новая вкладка" AutomationProperties.Name="Новая вкладка" />
+          </TabItem.Header>
+        </TabItem>
+      </TabControl>
+      <Border DockPanel.Dock="Top" CornerRadius="8" Padding="6" Margin="0,0,0,6" Background="#353740">
+        <DockPanel>
+          <Button DockPanel.Dock="Left" Content="‹" Click="BrowserBack" Padding="8,1" Margin="0,0,4,0"
+                  ToolTip="Назад" AutomationProperties.Name="Назад" />
+          <Button DockPanel.Dock="Left" Content="›" Click="BrowserForward" Padding="8,1" Margin="0,0,6,0"
+                  ToolTip="Вперёд" AutomationProperties.Name="Вперёд" />
+          <Button DockPanel.Dock="Right" Content="Перейти" Click="NavigateBrowserAddress" Padding="8,1" Margin="6,0,0,0" />
+          <TextBox x:Name="BrowserAddress" PreviewKeyDown="BrowserAddressKeyDown"
+                   AutomationProperties.Name="Адрес страницы" Padding="7,4" />
+        </DockPanel>
+      </Border>
+      <ContentControl x:Name="BrowserContent" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+    </DockPanel>
+    <Border x:Name="SettingsPanel" Grid.Row="1" Visibility="Collapsed" Background="#303137"
+            Margin="0,12" Padding="20" CornerRadius="12">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="148" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <StackPanel Margin="0,0,16,0">
+          <RadioButton x:Name="LookCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
+                       Content="Внешний вид" IsChecked="True" />
+          <RadioButton x:Name="KeysCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
+                       Content="Горячие клавиши" />
+          <RadioButton x:Name="VoiceCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
+                       Content="Голос" />
+          <RadioButton x:Name="AppCommandsCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
+                       Content="Мои команды" />
+          <RadioButton x:Name="MusicCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
+                       Content="Музыка" />
+        </StackPanel>
+        <Border Grid.Column="1" BorderBrush="#484A52" BorderThickness="1,0,0,0" Padding="20,0,0,0">
+          <Grid>
+            <StackPanel>
+              <StackPanel.Style>
+                <Style TargetType="StackPanel">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsChecked, ElementName=MusicCategory}" Value="True">
+                      <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </StackPanel.Style>
+              <TextBlock Text="Музыка" FontSize="20" Margin="0,0,0,12" />
+              <Label Content="_Папка с музыкой" Target="{Binding ElementName=MusicFolderPath}" Foreground="#E1E1E4" />
+              <TextBox x:Name="MusicFolderPath" IsReadOnly="True" Padding="6" />
+              <WrapPanel Margin="0,8,0,0">
+                <Button Content="Выбрать папку…" Click="PickMusicFolder" Margin="0,0,8,6" />
+                <Button Content="Обновить список" Click="RefreshMusicFolder" Margin="0,0,8,6" />
+                <Button Content="По умолчанию" Click="ResetMusicFolder" Margin="0,0,0,6" />
+              </WrapPanel>
+              <TextBlock x:Name="MusicFolderStatus" TextWrapping="Wrap" Foreground="#BCBEC5" Margin="0,8,0,0" />
+            </StackPanel>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ScrollViewer.Style>
+                <Style TargetType="ScrollViewer">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                  <Style.Triggers><DataTrigger Binding="{Binding IsChecked, ElementName=AppCommandsCategory}" Value="True">
+                    <Setter Property="Visibility" Value="Visible" />
+                  </DataTrigger></Style.Triggers>
+                </Style>
+              </ScrollViewer.Style>
+              <StackPanel>
+                <TextBlock Text="Мои команды" FontSize="20" Margin="0,0,0,12" />
+                <ComboBox x:Name="AppCommandsList" DisplayMemberPath="Name" SelectionChanged="SelectAppCommand"
+                          AutomationProperties.Name="Команда для настройки" />
+                <Label Content="_Название для команды" Target="{Binding ElementName=AppCommandName}" Foreground="#E1E1E4" />
+                <TextBox x:Name="AppCommandName" MaxLength="80" Padding="6" />
+                <Label Content="Действия по порядку" Foreground="#E1E1E4" />
+                <StackPanel x:Name="CommandSteps" />
+                <ComboBox x:Name="StepType" DisplayMemberPath="Label" AutomationProperties.Name="Новое действие" />
+                <Button Content="+ Добавить действие" Click="AddStep" Margin="0,6,0,8" HorizontalAlignment="Left" />
+                <TextBlock Text="Подстановка {запрос} передаёт слова после фразы команды." Foreground="#BCBEC5" TextWrapping="Wrap" />
+                <WrapPanel Margin="0,8,0,8">
+                  <Button Content="Сохранить команду" Click="SaveAppCommand" Margin="0,0,6,6" />
+                  <Button Content="Сбросить / удалить" Click="RemoveAppCommand" Margin="0,0,6,6" />
+                  <Button Content="Новая команда" Click="NewAppCommand" Margin="0,0,0,6" />
+                </WrapPanel>
+                <TextBlock x:Name="AppCommandStatus" Text="Выбери команду или создай новую."
+                           Foreground="#BCBEC5" TextWrapping="Wrap" Margin="0,8,0,0" />
+              </StackPanel>
+            </ScrollViewer>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ScrollViewer.Style>
+                <Style TargetType="ScrollViewer">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                  <Style.Triggers><DataTrigger Binding="{Binding IsChecked, ElementName=VoiceCategory}" Value="True">
+                    <Setter Property="Visibility" Value="Visible" />
+                  </DataTrigger></Style.Triggers>
+                </Style>
+              </ScrollViewer.Style>
+              <StackPanel>
+              <TextBlock Text="Голос" FontSize="20" Margin="0,0,0,12" />
+              <Label Content="_Микрофон" Target="{Binding ElementName=VoiceMicrophonePicker}" Foreground="#E1E1E4" />
+              <DockPanel Margin="0,0,0,12">
+                <Button DockPanel.Dock="Right" Content="Обновить" Click="RefreshMicrophoneList" Margin="6,0,0,0" />
+                <ComboBox x:Name="VoiceMicrophonePicker" DisplayMemberPath="Label" MinWidth="140"
+                          AutomationProperties.Name="Микрофон Ники" SelectionChanged="ChangeMicrophone" />
+              </DockPanel>
+              <CheckBox x:Name="VoiceEnabled" Content="Слушать обращение «Ника»" Foreground="#E1E1E4"
+                        Checked="ChangeVoiceEnabled" Unchecked="ChangeVoiceEnabled" />
+              <TextBlock x:Name="VoiceStatus" Text="Микрофон выключен." Foreground="#BCBEC5"
+                         TextWrapping="Wrap" Margin="0,10,0,0" />
+              <CheckBox x:Name="ChimeEnabled" Content="Тихий сигнал при вызове" Foreground="#E1E1E4"
+                        Margin="0,18,0,0" Checked="ChangeChimeEnabled" Unchecked="ChangeChimeEnabled" />
+              <Label Content="_Громкость сигнала" Target="{Binding ElementName=ChimeVolume}" Foreground="#E1E1E4" />
+              <DockPanel HorizontalAlignment="Left" Width="200">
+                <TextBlock DockPanel.Dock="Right" Width="48" TextAlignment="Right" VerticalAlignment="Center"
+                           Text="{Binding ElementName=ChimeVolume, Path=Value, StringFormat=P0}" />
+                <Slider x:Name="ChimeVolume" Style="{StaticResource OpacitySlider}" Minimum="0"
+                        Value="0.25" />
+              </DockPanel>
+              <Button Content="Прослушать" HorizontalAlignment="Left" Click="PreviewChime" Margin="0,8,0,0" />
+              <CheckBox x:Name="NikaVoiceEnabled" Content="Отвечать голосом Xenia" Foreground="#E1E1E4"
+                        Margin="0,16,0,4" Checked="ChangeNikaVoice" Unchecked="ChangeNikaVoice" />
+              <Label Content="_Громкость голоса" Target="{Binding ElementName=NikaVoiceVolume}" Foreground="#E1E1E4" />
+              <Slider x:Name="NikaVoiceVolume" Style="{StaticResource OpacitySlider}" Minimum="0"
+                      Width="200" HorizontalAlignment="Left" Value="0.35" ValueChanged="ChangeNikaVoiceVolume" />
+              <Button x:Name="PreviewNikaVoiceButton" Content="Послушать голос Xenia" HorizontalAlignment="Left"
+                      Click="PreviewNikaVoice" Margin="0,8,0,4" />
+              </StackPanel>
+            </ScrollViewer>
+            <StackPanel>
+              <StackPanel.Style>
+                <Style TargetType="StackPanel">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsChecked, ElementName=LookCategory}" Value="True">
+                      <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </StackPanel.Style>
+              <TextBlock Text="Внешний вид" FontSize="20" Margin="0,0,0,12" />
+              <Label Content="_Прозрачность оверлея" Target="{Binding ElementName=SettingsOpacity}" Foreground="#E1E1E4" />
+              <DockPanel HorizontalAlignment="Left" Width="200">
+                <TextBlock DockPanel.Dock="Right" Width="48" TextAlignment="Right" VerticalAlignment="Center"
+                           Text="{Binding ElementName=OverlayOpacity, Path=Value, StringFormat=P0}" />
+                <Slider x:Name="SettingsOpacity" Style="{StaticResource OpacitySlider}"
+                        Value="{Binding ElementName=OverlayOpacity, Path=Value, Mode=TwoWay}" />
+              </DockPanel>
+              <CheckBox x:Name="RememberSize" Content="Запоминать размер оверлея" Foreground="#E1E1E4" Margin="0,12,0,0" Click="RememberSizeChanged" />
+              <CheckBox x:Name="AvatarVisibility" Content="Показывать аватар на экране"
+                        Foreground="#E1E1E4" Margin="0,18,0,0" Checked="SetAvatarVisibility" Unchecked="SetAvatarVisibility" />
+              <TextBlock x:Name="AvatarShortcutHint" Foreground="#BCBEC5" Margin="0,6,0,0" />
+              <Label Content="Прозрачность аватара" Target="{Binding ElementName=AvatarOpacity}" Foreground="#E1E1E4" Margin="0,8,0,0" />
+              <DockPanel HorizontalAlignment="Left" Width="200">
+                <TextBlock DockPanel.Dock="Right" Width="48" TextAlignment="Right" VerticalAlignment="Center"
+                           Text="{Binding ElementName=AvatarOpacity, Path=Value, StringFormat=P0}" />
+                <Slider x:Name="AvatarOpacity" Style="{StaticResource OpacitySlider}" Value="1" ValueChanged="ChangeAvatarAppearance" />
+              </DockPanel>
+              <Label Content="Размер аватара" Target="{Binding ElementName=AvatarSize}" Foreground="#E1E1E4" Margin="0,8,0,0" />
+              <DockPanel HorizontalAlignment="Left" Width="200">
+                <TextBlock DockPanel.Dock="Right" Width="48" TextAlignment="Right" VerticalAlignment="Center"
+                           Text="{Binding ElementName=AvatarSize, Path=Value, StringFormat={}{0:F0}}" />
+                <Slider x:Name="AvatarSize" Style="{StaticResource OpacitySlider}" Minimum="48" Maximum="160"
+                        Value="84" SmallChange="1" LargeChange="8" ValueChanged="ChangeAvatarAppearance" />
+              </DockPanel>
+            </StackPanel>
+      <StackPanel>
+        <StackPanel.Style>
+          <Style TargetType="StackPanel">
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding IsChecked, ElementName=KeysCategory}" Value="True">
+                <Setter Property="Visibility" Value="Visible" />
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </StackPanel.Style>
+        <TextBlock Text="Горячие клавиши" FontSize="20" Margin="0,0,0,12" />
+        <Label Content="_Панель команды" Target="{Binding ElementName=RequestShortcut}" Foreground="#E1E1E4" />
+        <TextBox x:Name="RequestShortcut" IsReadOnly="True" PreviewKeyDown="ChangeShortcut" Padding="6" />
+        <Label Content="_Оверлей" Target="{Binding ElementName=OverlayShortcut}" Foreground="#E1E1E4" />
+        <TextBox x:Name="OverlayShortcut" IsReadOnly="True" PreviewKeyDown="ChangeShortcut" Padding="6" />
+        <TextBlock x:Name="SettingsStatus" Foreground="#BCBEC5" TextWrapping="Wrap" Margin="0,12,0,0"
+                   Text="Выбери поле и нажми сочетание с Ctrl, Alt, Shift или Win. Можно также выбрать F1–F11." />
+      </StackPanel>
+          </Grid>
+        </Border>
+      </Grid>
+    </Border>
+    <local:MusicWidget x:Name="MusicPlayer" Grid.Row="2" Visibility="Collapsed" Margin="0,0,0,8" />
+    <TextBlock x:Name="ShortcutStatus" Grid.Row="3" Foreground="#BCBEC5" TextWrapping="Wrap" />
+  </Grid>
+  </Border>
+</Window>

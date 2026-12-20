@@ -1,0 +1,89 @@
+<Window x:Class="NekoHelper.App.AvatarWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:NekoHelper.App"
+        Title="Аватар Ники" Width="84" Height="84"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True"
+        Background="Transparent" ShowInTaskbar="False" ShowActivated="False"
+        Focusable="False" Topmost="True">
+      <Border x:Name="AssistantAvatar" Margin="4"
+              CornerRadius="38" Background="#3F434E" BorderBrush="#666C7A" BorderThickness="1"
+              AutomationProperties.Name="Аватар Ники">
+        <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
+        <Border.Style>
+          <Style TargetType="Border">
+            <Setter Property="ToolTip" Value="Ника ждёт команду" />
+            <Style.Triggers>
+              <Trigger Property="Tag" Value="Busy"><Setter Property="ToolTip" Value="Ника выполняет команду" /></Trigger>
+              <Trigger Property="Tag" Value="Listening"><Setter Property="ToolTip" Value="Ника ждёт твою команду" /></Trigger>
+              <MultiDataTrigger>
+                <MultiDataTrigger.Conditions>
+                  <Condition Binding="{Binding IsVisible, RelativeSource={RelativeSource Self}}" Value="True" />
+                  <Condition Binding="{Binding Tag, RelativeSource={RelativeSource Self}}" Value="Busy" />
+                  <Condition Binding="{Binding Source={x:Static SystemParameters.ClientAreaAnimation}}" Value="True" />
+                </MultiDataTrigger.Conditions>
+                <MultiDataTrigger.EnterActions>
+                  <BeginStoryboard Name="AvatarBounce">
+                    <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                      <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)"
+                                       From="0" To="-1.5" Duration="0:0:0.55" />
+                    </Storyboard>
+                  </BeginStoryboard>
+                </MultiDataTrigger.EnterActions>
+                <MultiDataTrigger.ExitActions><RemoveStoryboard BeginStoryboardName="AvatarBounce" /></MultiDataTrigger.ExitActions>
+              </MultiDataTrigger>
+            </Style.Triggers>
+          </Style>
+        </Border.Style>
+        <Grid>
+          <local:AvatarMotion x:Name="AvatarPortrait" />
+          <Ellipse Width="8" Height="8" HorizontalAlignment="Right"
+                   VerticalAlignment="Bottom" Margin="0,0,1,1" RenderTransformOrigin="0.5,0.5">
+            <Ellipse.RenderTransform><ScaleTransform /></Ellipse.RenderTransform>
+            <Ellipse.Style>
+              <Style TargetType="Ellipse">
+                <Setter Property="Opacity" Value="0.8" />
+                <Setter Property="Fill" Value="#C8CFDF" />
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding Tag, ElementName=AssistantAvatar}" Value="Listening">
+                    <Setter Property="Fill" Value="#83D9C7" />
+                    <Setter Property="Opacity" Value="1" />
+                  </DataTrigger>
+                  <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                      <Condition Binding="{Binding IsVisible, RelativeSource={RelativeSource Self}}" Value="True" />
+                      <Condition Binding="{Binding Tag, ElementName=AssistantAvatar}" Value="Idle" />
+                      <Condition Binding="{Binding Source={x:Static SystemParameters.ClientAreaAnimation}}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <MultiDataTrigger.EnterActions>
+                      <BeginStoryboard Name="IdleAvatar">
+                        <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                          <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0.55" To="0.9" Duration="0:0:2" />
+                        </Storyboard>
+                      </BeginStoryboard>
+                    </MultiDataTrigger.EnterActions>
+                    <MultiDataTrigger.ExitActions><RemoveStoryboard BeginStoryboardName="IdleAvatar" /></MultiDataTrigger.ExitActions>
+                  </MultiDataTrigger>
+                  <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                      <Condition Binding="{Binding IsVisible, RelativeSource={RelativeSource Self}}" Value="True" />
+                      <Condition Binding="{Binding Tag, ElementName=AssistantAvatar}" Value="Busy" />
+                      <Condition Binding="{Binding Source={x:Static SystemParameters.ClientAreaAnimation}}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <MultiDataTrigger.EnterActions>
+                      <BeginStoryboard Name="BusyAvatar">
+                        <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+                          <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" From="1" To="1.35" Duration="0:0:0.55" />
+                          <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="1" To="1.35" Duration="0:0:0.55" />
+                        </Storyboard>
+                      </BeginStoryboard>
+                    </MultiDataTrigger.EnterActions>
+                    <MultiDataTrigger.ExitActions><RemoveStoryboard BeginStoryboardName="BusyAvatar" /></MultiDataTrigger.ExitActions>
+                  </MultiDataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Ellipse.Style>
+          </Ellipse>
+        </Grid>
+      </Border>
+</Window>
