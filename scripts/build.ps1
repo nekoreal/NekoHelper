@@ -15,7 +15,7 @@ try {
     & dotnet --version
     if ($LASTEXITCODE -ne 0) { throw '.NET 10 SDK is required (see global.json).' }
 
-    & dotnet restore NekoHelper.slnx
+    & dotnet restore NekoHelper.slnx -p:Configuration=$Configuration
     if ($LASTEXITCODE -ne 0) { throw 'Restore failed.' }
 
     & dotnet build NekoHelper.slnx --configuration $Configuration --no-restore
@@ -29,8 +29,7 @@ try {
         }
         & dotnet publish src/NekoHelper.App/NekoHelper.App.csproj `
             --configuration $Configuration --runtime win-x64 --self-contained true `
-            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-            -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false `
+            -p:DebugType=None -p:DebugSymbols=false `
             --output $publishDirectory
         if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
 
