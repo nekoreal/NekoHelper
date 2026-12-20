@@ -7,10 +7,19 @@ namespace NekoHelper.App;
 public partial class MainWindow
 {
     private sealed record StepOption(StepKind Kind, string Label);
+    private sealed record NoticeColorOption(NoticeColor Color, string Label);
+
+    private static readonly NoticeColorOption[] NoticeColors =
+    [
+        new(NoticeColor.Neutral, "Серый"), new(NoticeColor.Green, "Зелёный"),
+        new(NoticeColor.Blue, "Синий"), new(NoticeColor.Amber, "Янтарный"),
+        new(NoticeColor.Red, "Красный"), new(NoticeColor.Purple, "Фиолетовый")
+    ];
 
     private static readonly StepOption[] StepOptions =
     [
         new(StepKind.Wait, "Ожидание"), new(StepKind.Call, "Вызвать команду"),
+        new(StepKind.ShowNotification, "Показать уведомление"),
         new(StepKind.StartGame, "Запустить игру"),
         new(StepKind.StartRecording, "Начать запись"), new(StepKind.StopRecording, "Остановить запись"),
         new(StepKind.ToggleRecording, "Переключить запись"),
@@ -125,12 +134,30 @@ public partial class MainWindow
         var choices = new ComboBox { Margin = new Thickness(0, 5, 0, 0) };
         var showPlayer = new CheckBox { Content = "Открыть плеер", IsChecked = step.ShowPlayer,
             Foreground = Foreground, Margin = new Thickness(0, 7, 0, 0), Visibility = Visibility.Collapsed };
+        var noticeFields = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 7, 0, 0) };
+        var notice = step.Notification ?? new NoticeOptions();
+        var noticeColor = new ComboBox { ItemsSource = NoticeColors, DisplayMemberPath = nameof(NoticeColorOption.Label),
+            SelectedValuePath = nameof(NoticeColorOption.Color), SelectedValue = notice.Color };
+        var noticeSeconds = new Slider { Minimum = 1, Maximum = 120, Value = Math.Clamp(notice.Seconds, 1, 120),
+            TickFrequency = 1, IsSnapToTickEnabled = true };
+        var useCustomOpacity = new CheckBox { Content = "Своя прозрачность", IsChecked = notice.OpacityPercent is not null,
+            Foreground = Foreground, Margin = new Thickness(0, 7, 0, 0) };
+        var noticeOpacity = new Slider { Minimum = 35, Maximum = 100, Value = Math.Clamp(notice.OpacityPercent ?? 100, 35, 100),
+            TickFrequency = 1, IsSnapToTickEnabled = true };
+        noticeFields.Children.Add(new Label { Content = "Цвет плашки", Target = noticeColor, Foreground = Foreground });
+        noticeFields.Children.Add(noticeColor);
+        noticeFields.Children.Add(NoticeSliderRow("Время на экране", noticeSeconds, "{0:0} с"));
+        noticeFields.Children.Add(useCustomOpacity);
+        var opacityRow = NoticeSliderRow("Прозрачность уведомления", noticeOpacity, "{0:0}%");
+        opacityRow.Visibility = useCustomOpacity.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        noticeFields.Children.Add(opacityRow);
         var buttons = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
         fields.Children.Add(kind);
         fields.Children.Add(hint);
         fields.Children.Add(argument);
         fields.Children.Add(choices);
         fields.Children.Add(showPlayer);
+        fields.Children.Add(noticeFields);
         fields.Children.Add(buttons);
         Button ActionButton(string label, Action action)
         {
@@ -164,7 +191,11 @@ public partial class MainWindow
                 return;
             string value = argument.Text.Trim();
             box.Tag = new CommandStep(option.Kind, value,
-                (option.Kind is StepKind.Music or StepKind.PlayTrack) && showPlayer.IsChecked == true);
+                (option.Kind is StepKind.Music or StepKind.PlayTrack) && showPlayer.IsChecked == true,
+                option.Kind == StepKind.ShowNotification
+                    ? new NoticeOptions(noticeColor.SelectedValue is NoticeColor color ? color : NoticeColor.Neutral,
+                        (int)noticeSeconds.Value, useCustomOpacity.IsChecked == true ? (int)noticeOpacity.Value : null)
+                    : null);
             summary.Text = value.Length == 0 ? option.Label : $"{option.Label} · {value.Split('\n')[0].Trim()}";
         }
         choices.SelectionChanged += (_, _) =>
@@ -175,6 +206,11 @@ public partial class MainWindow
         argument.TextChanged += (_, _) => Update();
         showPlayer.Checked += (_, _) => Update();
         showPlayer.Unchecked += (_, _) => Update();
+        noticeColor.SelectionChanged += (_, _) => Update();
+        noticeSeconds.ValueChanged += (_, _) => Update();
+        noticeOpacity.ValueChanged += (_, _) => Update();
+        useCustomOpacity.Checked += (_, _) => { opacityRow.Visibility = Visibility.Visible; Update(); };
+        useCustomOpacity.Unchecked += (_, _) => { opacityRow.Visibility = Visibility.Collapsed; Update(); };
         kind.SelectionChanged += (_, args) =>
         {
             if (kind.SelectedItem is not StepOption option)
@@ -182,6 +218,7 @@ public partial class MainWindow
             if (args.RemovedItems.Count > 0)
                 argument.Clear();
             var type = option.Kind;
+            noticeFields.Visibility = type == StepKind.ShowNotification ? Visibility.Visible : Visibility.Collapsed;
             showPlayer.Visibility = type is StepKind.Music or StepKind.PlayTrack ? Visibility.Visible : Visibility.Collapsed;
             hint.Visibility = argument.Visibility = HasNoArgument(type) ? Visibility.Collapsed : Visibility.Visible;
             browse.Visibility = type is StepKind.OpenExe or StepKind.CloseExe ? Visibility.Visible : Visibility.Collapsed;
@@ -193,11 +230,12 @@ public partial class MainWindow
                 StepKind.StartGame => SteamGames.ListInstalled().Select(game => game.Name).ToArray(),
                 _ => null
             };
-            argument.AcceptsReturn = type == StepKind.Speak;
+            argument.AcceptsReturn = type is StepKind.Speak or StepKind.ShowNotification;
             argument.MinHeight = argument.AcceptsReturn ? 78 : 30;
             hint.Text = type switch
             {
                 StepKind.Speak => "По одной реплике на строку. Ника произнесёт одну случайную.",
+                StepKind.ShowNotification => "Текст уведомления. Можно использовать {запрос}.",
                 StepKind.Wait => "Секунды от 0 до 3600, например 1,5",
                 StepKind.SaveReplay => "Пусто — весь буфер. Можно указать «30 секунд», «2 минуты» или {запрос}.",
                 StepKind.Call => "Выбери команду или впиши её вместе с параметрами",
@@ -217,6 +255,21 @@ public partial class MainWindow
         CommandSteps.Children.Add(box);
         if (expanded)
             box.BringIntoView();
+    }
+
+    private static FrameworkElement NoticeSliderRow(string title, Slider slider, string format)
+    {
+        var row = new StackPanel();
+        row.Children.Add(new Label { Content = title, Target = slider, Foreground = System.Windows.Media.Brushes.Gainsboro });
+        var sliderLine = new DockPanel();
+        var value = new TextBlock { MinWidth = 55, TextAlignment = TextAlignment.Right, Foreground = System.Windows.Media.Brushes.Gainsboro };
+        value.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(Slider.Value))
+            { Source = slider, StringFormat = format });
+        DockPanel.SetDock(value, Dock.Right);
+        sliderLine.Children.Add(value);
+        sliderLine.Children.Add(slider);
+        row.Children.Add(sliderLine);
+        return row;
     }
 
     private CommandStep[] ReadCommandSteps() => CommandSteps.Children.OfType<Border>()
@@ -422,7 +475,7 @@ public partial class MainWindow
             string? error;
             try
             {
-                error = await RunCommandStepAsync(step.Kind, argument, query, step.ShowPlayer);
+                error = await RunCommandStepAsync(step.Kind, argument, query, step.ShowPlayer, step.Notification);
             }
             catch (OperationCanceledException) when (scenarioLifetime.IsCancellationRequested)
             {
@@ -438,7 +491,8 @@ public partial class MainWindow
         return errors.Count == 0 ? null : string.Join(Environment.NewLine, errors);
     }
 
-    private async Task<string?> RunCommandStepAsync(StepKind kind, string argument, string query, bool showPlayer)
+    private async Task<string?> RunCommandStepAsync(StepKind kind, string argument, string query, bool showPlayer,
+        NoticeOptions? notice = null)
     {
         switch (kind)
         {
@@ -504,6 +558,11 @@ public partial class MainWindow
                 if (lines.Length == 0)
                     return "Нет текста для озвучки.";
                 await nikaVoice.SpeakAsync(lines[Random.Shared.Next(lines.Length)], NikaVoiceVolume.Value, duration => voice?.IgnorePlayback(duration));
+                return null;
+            case StepKind.ShowNotification:
+                if (string.IsNullOrWhiteSpace(argument))
+                    return "Нет текста для уведомления.";
+                notifications.Show(argument, notice ?? new NoticeOptions());
                 return null;
             case StepKind.Video:
                 return await OpenVideoSearchAsync(argument.Length == 0 ? query : argument);

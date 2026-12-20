@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     private const int HotkeyMessage = 0x0312;
     private const int HitTestMessage = 0x0084;
     private OverlaySettings settings = OverlaySettings.Load();
+    private readonly OverlayNotifications notifications;
     private bool musicVisible;
     private readonly DispatcherTimer musicSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
     private bool requestRegistered;
@@ -58,6 +59,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        notifications = new OverlayNotifications(OverlayOpacity);
+        MusicPlayer.Notifications = notifications;
+        MusicPlayer.DownloadLifetime = scenarioLifetime.Token;
         InitializeRecording();
         InitializeReplay();
         InitializeCommandSteps();
@@ -1662,6 +1666,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         scenarioLifetime.Cancel();
+        notifications.Dispose();
         if (recording is { } session)
             (recordingStop ??= session.StopAsync()).GetAwaiter().GetResult();
         CloseReplay();

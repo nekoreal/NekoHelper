@@ -37,6 +37,8 @@ public partial class MusicWidget : UserControl, IDisposable
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "Music");
     public event Action<double>? VolumeChanged;
     internal Func<Uri, Task>? OpenSearchSiteAsync { get; set; }
+    internal OverlayNotifications? Notifications { get; set; }
+    internal CancellationToken DownloadLifetime { get; set; }
     internal string LibraryFolder => libraryFolder;
     internal Slider LibraryVolume => VolumeSlider;
     internal MusicFolder[] LibraryFolders => CategoryPicker.Items.OfType<Category>()

@@ -64,6 +64,6 @@ internal enum StepKind
     Open, Close, Tab, OpenExe, CloseExe, Volume, Music, Speak, Video, BuiltIn,
     PauseMusic, StopMusic, NextTrack, PreviousTrack, MusicLouder, MusicQuieter, ShowMusic,
     SelectTab, CloseTab, OpenInBrowser, SearchWeb, ShowOverlay, HideOverlay, Wait, Call, StartGame, SearchMusic, PlayTrack,
-    StartRecording, StopRecording, ToggleRecording, StartReplay, StopReplay, ToggleReplay, SaveReplay
+    StartRecording, StopRecording, ToggleRecording, StartReplay, StopReplay, ToggleReplay, SaveReplay, ShowNotification
 }
-internal sealed record CommandStep(StepKind Kind, string Argument, bool ShowPlayer = false);
+internal sealed record CommandStep(StepKind Kind, string Argument, bool ShowPlayer = false, NoticeOptions? Notification = null);

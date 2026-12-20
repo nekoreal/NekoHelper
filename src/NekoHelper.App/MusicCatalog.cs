@@ -85,11 +85,11 @@ internal static class MusicCatalog
         return value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : value.ToString();
     }
 
-    public static async Task FetchAsync(CatalogTrack track, string destination, CancellationToken token)
+    public static async Task FetchAsync(CatalogTrack track, string destination, IProgress<double> progress, CancellationToken token)
     {
         if (track.Audio is null)
         {
-            await YouTubeMusicCatalog.FetchAsync(track.Source, destination, token);
+            await YouTubeMusicCatalog.FetchAsync(track.Source, destination, progress, token);
             return;
         }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -100,6 +100,23 @@ internal static class MusicCatalog
             throw new IOException("Каталог не вернул аудиофайл.");
         await using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
             bufferSize: 81920, useAsync: true);
-        await response.Content.CopyToAsync(output, timeout.Token);
+        await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
+        byte[] buffer = new byte[81920];
+        long downloaded = 0;
+        int lastPercent = -1;
+        int count;
+        while ((count = await input.ReadAsync(buffer, timeout.Token)) > 0)
+        {
+            await output.WriteAsync(buffer.AsMemory(0, count), timeout.Token);
+            downloaded += count;
+            if (response.Content.Headers.ContentLength is > 0 and var total)
+            {
+                int percent = (int)Math.Min(100, 100.0 * downloaded / total);
+                if (percent != lastPercent)
+                    progress.Report(lastPercent = percent);
+            }
+        }
+        if (downloaded == 0)
+            throw new IOException("Каталог не вернул аудио.");
     }
 }

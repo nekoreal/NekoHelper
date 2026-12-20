@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -70,13 +71,15 @@ internal static class YouTubeMusicCatalog
         return (stream, fields.Length > 1 && long.TryParse(fields[1], out long bytes) && bytes > 0 ? bytes : null);
     }
 
-    public static async Task FetchAsync(Uri source, string destination, CancellationToken token)
+    public static async Task FetchAsync(Uri source, string destination, IProgress<double> progress, CancellationToken token)
     {
         await using var audio = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
             bufferSize: 81920, useAsync: true);
-        await RunAsync(["--no-playlist", "--no-progress", "--max-filesize", "100M",
+        await RunAsync(["--no-playlist", "--progress", "--newline", "--progress-delta", "0.2",
+            "--progress-template", "download:NIKA_PROGRESS %(progress.downloaded_bytes)s %(progress.total_bytes,progress.total_bytes_estimate)s",
+            "--max-filesize", "100M",
             "--format", AudioFormat, "--output", "-", "--", source.AbsoluteUri],
-            audio, TimeSpan.FromMinutes(3), token);
+            audio, TimeSpan.FromMinutes(3), token, progress);
         if (audio.Length == 0)
             throw new IOException("YouTube не вернул аудио.");
     }
@@ -89,7 +92,8 @@ internal static class YouTubeMusicCatalog
         return "";
     }
 
-    private static async Task RunAsync(string[] arguments, Stream output, TimeSpan limit, CancellationToken token)
+    private static async Task RunAsync(string[] arguments, Stream output, TimeSpan limit, CancellationToken token,
+        IProgress<double>? progress = null)
     {
         string tools = Path.Combine(AppContext.BaseDirectory, "music-tools");
         string executable = Path.Combine(tools, "yt-dlp.exe");
@@ -127,11 +131,13 @@ internal static class YouTubeMusicCatalog
         try { process.Start(); }
         catch (Win32Exception error) { throw new IOException("Не удалось запустить yt-dlp.", error); }
 
-        Task discardErrors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
+        Task readErrors = progress is null
+            ? process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token)
+            : ReadProgressAsync(process.StandardError, progress, timeout.Token);
         try
         {
             await process.StandardOutput.BaseStream.CopyToAsync(output, timeout.Token);
-            await discardErrors;
+            await readErrors;
             await process.WaitForExitAsync(timeout.Token);
             if (process.ExitCode != 0)
                 throw new IOException("YouTube не вернул результат. Проверь подключение или обнови yt-dlp.");
@@ -144,6 +150,20 @@ internal static class YouTubeMusicCatalog
                 catch (InvalidOperationException) { }
                 catch (Win32Exception) { }
             }
+        }
+    }
+
+    private static async Task ReadProgressAsync(StreamReader input, IProgress<double> progress, CancellationToken token)
+    {
+        while (await input.ReadLineAsync(token) is { } line)
+        {
+            if (!line.StartsWith("NIKA_PROGRESS ", StringComparison.Ordinal))
+                continue;
+            var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length == 3 &&
+                long.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out long received) &&
+                long.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out long total) && total > 0)
+                progress.Report(received * 100.0 / total);
         }
     }
 }

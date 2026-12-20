@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Net.Http;
 using System.Text.Json;
@@ -36,8 +37,6 @@ public partial class MusicSearchWindow : Window
     private bool IsLocal => SearchMode.SelectedIndex == 2;
     private int page = 1;
     private bool updatingPosition;
-    private bool downloading;
-    private string? queuedQuery;
     private string? rankedYouTubeQuery;
     private CatalogTrack[] rankedYouTubeTracks = [];
 
@@ -73,11 +72,6 @@ public partial class MusicSearchWindow : Window
 
     internal void SetSearchQuery(string query)
     {
-        if (downloading)
-        {
-            queuedQuery = query;
-            return;
-        }
         string text = query.Trim();
         if (text.Length > Query.MaxLength)
             text = text[..Query.MaxLength];
@@ -127,7 +121,7 @@ public partial class MusicSearchWindow : Window
 
     private async void ScrollResults(object sender, MouseWheelEventArgs e)
     {
-        if (search is not null || downloading)
+        if (search is not null)
             return;
         if (e.Delta < 0 && More.IsVisible)
         {
@@ -143,7 +137,7 @@ public partial class MusicSearchWindow : Window
 
     private async Task SearchAsync(int nextPage, bool delay)
     {
-        if (Results is null || downloading)
+        if (Results is null)
             return;
         search?.Cancel();
         search = null;
@@ -386,7 +380,7 @@ public partial class MusicSearchWindow : Window
                 break;
             case "ended": StopPlayback(); break;
             case "error":
-                if (streamPosition == TimeSpan.Zero && !alternatePreview && !downloading &&
+                if (streamPosition == TimeSpan.Zero && !alternatePreview &&
                     Results.SelectedItem is CatalogTrack { Audio: null } && previewLoad is null)
                 {
                     ClosePreview();
@@ -458,7 +452,7 @@ public partial class MusicSearchWindow : Window
             return;
         try
         {
-            if (!library.DeleteTrack(track, this, ClosePreview))
+            if (!library.DeleteTrack(track, this, () => ClosePreview()))
                 return;
             ShowLibraryPage(Query.Text.Trim(), 1);
             Status.Text = $"«{track.Title}» отправлен в корзину.";
@@ -550,24 +544,34 @@ public partial class MusicSearchWindow : Window
             preview.Position = TimeSpan.FromSeconds(seconds);
     }
 
-    private void ClosePreview()
+    private void ClosePreview(bool browserUsable = true)
     {
         previewLoad?.Cancel();
         bufferingTimer.Stop();
-        if (streaming && StreamView.CoreWebView2 is { } activeBrowser)
-            activeBrowser.IsMuted = true;
+        if (streaming && browserUsable)
+        {
+            try
+            {
+                if (StreamView.CoreWebView2 is { } browser)
+                {
+                    browser.IsMuted = true;
+                    browser.WebMessageReceived -= StreamChanged;
+                    browser.DOMContentLoaded -= StreamReady;
+                    if (!closing)
+                        browser.Navigate("about:blank");
+                }
+            }
+            catch (InvalidOperationException error)
+            {
+                System.Diagnostics.Debug.WriteLine(error);
+            }
+        }
         streamServer?.Dispose();
         streamServer = null;
         if (streaming)
         {
             streaming = false;
             streamPosition = streamDuration = TimeSpan.Zero;
-            if (!closing && StreamView.CoreWebView2 is { } browser)
-            {
-                browser.WebMessageReceived -= StreamChanged;
-                browser.DOMContentLoaded -= StreamReady;
-                browser.Navigate("about:blank");
-            }
         }
         positionTimer.Stop();
         MediaPlayer? player = preview;
@@ -629,54 +633,54 @@ public partial class MusicSearchWindow : Window
 
     private async Task DownloadAsync(string? folder)
     {
-        if (downloading || Results.SelectedItem is not CatalogTrack track)
+        if (Results.SelectedItem is not CatalogTrack track || library.Notifications is not { } notifications)
             return;
-        downloading = true;
-        previewLoad?.Cancel();
-        SearchMode.IsEnabled = Query.IsEnabled = Results.IsEnabled = Back.IsEnabled = More.IsEnabled = Controls.IsEnabled = CategoryPanel.IsEnabled = false;
-        PlaybackStatus.Text = "Скачиваю трек…";
-        string? partial = null;
-        CancellationToken token = lifetime.Token;
+        string root = library.LibraryFolder;
+        CancellationToken token = library.DownloadLifetime;
+        var notice = notifications.BeginDownload(track.Title);
+        var progress = new Progress<double>(value => notifications.Report(notice, value));
+        Close();
         try
         {
-            string root = library.LibraryFolder;
-            string destination = folder is null ? root : Path.Combine(root, folder);
-            if (folder is not null && (!ValidFolder(folder) ||
-                (Directory.Exists(destination) && File.GetAttributes(destination).HasFlag(FileAttributes.ReparsePoint))))
-                throw new IOException("Invalid category");
-            Directory.CreateDirectory(destination);
-            partial = Path.Combine(destination, $".{Guid.NewGuid():N}.part");
-            await MusicCatalog.FetchAsync(track, partial, token);
+            await Task.Run(() => SaveDownloadAsync(track, root, folder, progress, token), token);
             token.ThrowIfCancellationRequested();
-            string title = SafeTitle(track.Title);
-            string output = Path.Combine(destination, title + track.Extension);
-            for (int suffix = 2; File.Exists(output); suffix++)
-                output = Path.Combine(destination, $"{title} ({suffix}){track.Extension}");
-            File.Move(partial, output);
+            notifications.Finish(notice, succeeded: true);
             library.RefreshLibrary();
-            Query.Clear();
-            Results.ItemsSource = null;
-            Back.Visibility = More.Visibility = Visibility.Collapsed;
-            Status.Text = $"Сохранено в «{folder ?? "Общая"}». Что ищем дальше?";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException or OperationCanceledException)
         {
-            PlaybackStatus.Text = "Не удалось сохранить трек. Проверь доступ к папке и интернет.";
+            notifications.Finish(notice, succeeded: false);
         }
-        finally
+    }
+
+    private static async Task SaveDownloadAsync(CatalogTrack track, string root, string? folder,
+        IProgress<double> progress, CancellationToken token)
+    {
+        string destination = folder is null ? root : Path.Combine(root, folder);
+        if (folder is not null && (!ValidFolder(folder) ||
+            (Directory.Exists(destination) && File.GetAttributes(destination).HasFlag(FileAttributes.ReparsePoint))))
+            throw new IOException("Invalid category");
+        Directory.CreateDirectory(destination);
+        string partial = Path.Combine(destination, $".{Guid.NewGuid():N}.part");
+        try
         {
-            TryDelete(partial);
-            downloading = false;
-            SearchMode.IsEnabled = Query.IsEnabled = Results.IsEnabled = Back.IsEnabled = More.IsEnabled = Controls.IsEnabled = CategoryPanel.IsEnabled = true;
-            if (!token.IsCancellationRequested && queuedQuery is { } query)
+            await MusicCatalog.FetchAsync(track, partial, progress, token);
+            string title = SafeTitle(track.Title);
+            for (int suffix = 1; ; suffix++)
             {
-                queuedQuery = null;
-                SetSearchQuery(query);
+                token.ThrowIfCancellationRequested();
+                string name = suffix == 1 ? title : $"{title} ({suffix})";
+                string output = Path.Combine(destination, name + track.Extension);
+                try
+                {
+                    File.Move(partial, output);
+                    return;
+                }
+                catch (IOException) when (File.Exists(output)) { }
             }
-            else if (!token.IsCancellationRequested && Results.SelectedItem is null)
-                Query.Focus();
         }
+        finally { TryDelete(partial); }
     }
 
     private static string SafeTitle(string title)
@@ -710,7 +714,7 @@ public partial class MusicSearchWindow : Window
                 TrackEditor.Visibility = Visibility.Collapsed;
                 EditButton.Focus();
             }
-            else if (CategoryPanel.Visibility == Visibility.Visible && !downloading)
+            else if (CategoryPanel.Visibility == Visibility.Visible)
             {
                 CategoryPanel.Visibility = Visibility.Collapsed;
                 PlayButton.Focus();
@@ -748,11 +752,20 @@ public partial class MusicSearchWindow : Window
         Hide();
     }
 
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel)
+            return;
+        closing = true;
+        ClosePreview();
+    }
+
     protected override void OnClosed(EventArgs e)
     {
         closing = true;
         lifetime.Cancel();
-        ClosePreview();
+        ClosePreview(browserUsable: false);
         StreamView.Dispose();
         lifetime.Dispose();
         base.OnClosed(e);

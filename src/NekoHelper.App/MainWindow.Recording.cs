@@ -19,6 +19,21 @@ public partial class MainWindow
 
     private void InitializeRecording()
     {
+        var levels = AppLevels();
+        foreach (var (name, level) in levels.ToArray())
+        {
+            string key = RecordingApplication.KeyFor(name);
+            if (StringComparer.OrdinalIgnoreCase.Equals(key, name))
+                continue;
+            levels.TryAdd(key, level);
+            levels.Remove(name);
+        }
+        settings = settings with
+        {
+            RecordingApplications = settings.RecordingApplications?.Select(RecordingApplication.KeyFor)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            RecordingAppLevels = levels
+        };
         RecordingQuality.ItemsSource = RecordingPreset.All;
         RecordingQuality.SelectedIndex = Math.Clamp(settings.RecordingQuality, 0, RecordingPreset.All.Length - 1);
         RecordingMicrophoneLevel.Value = RecordingMix.Clamp(settings.RecordingMicrophoneLevel);

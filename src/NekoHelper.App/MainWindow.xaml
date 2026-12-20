@@ -257,13 +257,16 @@
                                   <DataTemplate>
                                     <Border Padding="8,5" Margin="0,0,0,3" Background="#34363E" CornerRadius="6">
                                       <StackPanel>
-                                        <CheckBox x:Name="RecordingAppCheck" Content="{Binding Name}" IsChecked="{Binding Enabled}"
+                                        <CheckBox x:Name="RecordingAppCheck" Content="{Binding DisplayName}" IsChecked="{Binding Enabled}"
+                                                  AutomationProperties.Name="{Binding DisplayName}"
                                                   Foreground="#E1E1E4" Click="RecordingAudioChanged" />
+                                        <TextBlock Text="{Binding Detail}" ToolTip="{Binding WindowTitle}" TextTrimming="CharacterEllipsis"
+                                                   Margin="18,2,0,0" FontSize="11" Foreground="#BEC2CB" />
                                         <DockPanel Margin="18,4,0,0" IsEnabled="{Binding IsChecked, ElementName=RecordingAppCheck}">
                                           <TextBlock DockPanel.Dock="Right" MinWidth="42" TextAlignment="Right" Foreground="#BEC2CB"
                                                      Text="{Binding Value, ElementName=AppLevel, StringFormat={}{0:0}%}" />
                                           <Slider x:Name="AppLevel" Style="{StaticResource RecordingLevel}" Value="{Binding Level, Mode=OneWay}"
-                                                  AutomationProperties.Name="{Binding Name, StringFormat=Громкость {0}}"
+                                                  AutomationProperties.Name="{Binding DisplayName, StringFormat=Громкость {0}}"
                                                   ValueChanged="RecordingAppLevelChanged" />
                                         </DockPanel>
                                       </StackPanel>
