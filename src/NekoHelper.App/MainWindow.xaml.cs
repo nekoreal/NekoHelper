@@ -58,6 +58,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InitializeRecording();
         InitializeCommandSteps();
         settings = settings with { AppCommands = settings.AppCommands?.Select(command =>
             command.Responses is { Length: > 0 } ? command with {
@@ -1617,6 +1618,8 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (recording is { } session)
+            (recordingStop ??= session.StopAsync()).GetAwaiter().GetResult();
         scenarioLifetime.Cancel();
         voiceGeneration++;
         listenTimeout.Stop();

@@ -15,7 +15,8 @@ internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, doubl
     double AvatarOpacity = 1, double AvatarSize = 84, bool VoiceEnabled = false, AppCommand[]? AppCommands = null,
     bool ChimeEnabled = true, double ChimeVolume = 0.25, string? MicrophoneId = null,
     bool NikaVoiceEnabled = true, double NikaVoiceVolume = 0.35, string? MusicFolder = null, double MusicVolume = 0.5,
-    bool RememberSize = true, double WindowWidth = 840, double WindowHeight = 560)
+    bool RememberSize = true, double WindowWidth = 840, double WindowHeight = 560, int RecordingQuality = 1,
+    string[]? RecordingAudioInputs = null)
 {
     private static readonly string SettingsFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "overlay.json");

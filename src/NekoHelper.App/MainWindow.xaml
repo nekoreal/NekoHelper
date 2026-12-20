@@ -152,9 +152,55 @@
                        Content="Мои команды" />
           <RadioButton x:Name="MusicCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
                        Content="Музыка" />
+          <RadioButton x:Name="RecordingCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
+                       Content="Запись" Checked="RefreshRecordingSources" />
         </StackPanel>
         <Border Grid.Column="1" BorderBrush="#484A52" BorderThickness="1,0,0,0" Padding="20,0,0,0">
           <Grid>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ScrollViewer.Style>
+                <Style TargetType="ScrollViewer">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsChecked, ElementName=RecordingCategory}" Value="True">
+                      <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </ScrollViewer.Style>
+              <StackPanel>
+                <TextBlock Text="Запись" FontSize="20" Margin="0,0,0,12" />
+                <StackPanel x:Name="RecordingOptions">
+                  <Label Content="_Монитор или окно" Target="{Binding ElementName=RecordingSource}" Foreground="#E1E1E4" />
+                  <DockPanel LastChildFill="True">
+                    <Button DockPanel.Dock="Right" Content="Обновить" Click="RefreshRecordingSources" Margin="8,0,0,0" />
+                    <ComboBox x:Name="RecordingSource" DisplayMemberPath="Label" />
+                  </DockPanel>
+                  <Label Content="_Качество" Target="{Binding ElementName=RecordingQuality}" Foreground="#E1E1E4" Margin="0,8,0,0" />
+                  <ComboBox x:Name="RecordingQuality" DisplayMemberPath="Label" SelectionChanged="RecordingQualityChanged" />
+                  <TextBlock x:Name="RecordingEstimate" Foreground="#BCBEC5" Margin="0,6,0,0" />
+                  <DockPanel Margin="0,8,0,4">
+                    <Button DockPanel.Dock="Right" Content="Обновить" Click="RefreshRecordingAudio" />
+                    <TextBlock Text="Аудиовходы" VerticalAlignment="Center" />
+                  </DockPanel>
+                  <ItemsControl x:Name="RecordingAudioInputs">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <CheckBox Content="{Binding Label}" IsChecked="{Binding Enabled}"
+                                  Click="RecordingAudioChanged" Margin="0,3" />
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <TextBlock x:Name="RecordingAudioStatus" Foreground="#BCBEC5" TextWrapping="Wrap" />
+                </StackPanel>
+                <WrapPanel Margin="0,12,0,0">
+                  <Button x:Name="StartRecordingButton" Content="Начать запись" Click="StartRecording" Margin="0,0,8,6" />
+                  <Button x:Name="StopRecordingButton" Content="Остановить" Click="StopRecording" IsEnabled="False" Margin="0,0,8,6" />
+                  <Button Content="Открыть папку" Click="OpenRecordingsFolder" Margin="0,0,0,6" />
+                </WrapPanel>
+                <TextBlock x:Name="RecordingStatus" Foreground="#BCBEC5" TextWrapping="Wrap" />
+              </StackPanel>
+            </ScrollViewer>
             <StackPanel>
               <StackPanel.Style>
                 <Style TargetType="StackPanel">
