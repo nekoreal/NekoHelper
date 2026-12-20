@@ -104,7 +104,7 @@ internal sealed class ScreenRecording : IDisposable
     }
 
     public static ScreenRecording Start(RecordingSource source, RecordingPreset preset, string? microphone,
-        int[] audioProcesses)
+        RecordingAppSelection selection)
     {
         string tool = ResolveTool();
         if (source.Window != 0 && (GetWindowThreadProcessId(source.Window, out uint owner) == 0 ||
@@ -134,11 +134,15 @@ internal sealed class ScreenRecording : IDisposable
         }
         int audioCount = microphone is null ? 0 : 1;
         if (microphone is not null)
-            Add("-thread_queue_size", "128", "-f", "dshow", "-audio_buffer_size", "100", "-i", $"audio={microphone}");
-        var appAudio = audioProcesses.Length > 0 ? new ProcessRecordingAudio(audioProcesses) : null;
+            Add("-f", "dshow", "-audio_buffer_size", "100", "-i", $"audio={microphone}");
+        var appAudio = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348) &&
+            (selection.EnabledByDefault || selection.OverrideCount > 0)
+            ? new ProcessRecordingAudio(() => RecordingApplication.Find(audioSessionsOnly: true)
+                .Where(app => selection.Includes(app.Name)).SelectMany(app => app.ProcessIds).Distinct().ToArray())
+            : null;
         if (appAudio is not null)
         {
-            Add("-thread_queue_size", "128", "-f", "s16le",
+            Add("-f", "s16le",
                 "-ar", ProcessRecordingAudio.SampleRate.ToString(CultureInfo.InvariantCulture),
                 "-ac", ProcessRecordingAudio.Channels.ToString(CultureInfo.InvariantCulture),
                 "-probesize", "32", "-analyzeduration", "1", "-i", appAudio.Path);
@@ -193,7 +197,7 @@ internal sealed class ScreenRecording : IDisposable
         }
         if (process.ExitCode == 0 && File.Exists(FilePath) && new FileInfo(FilePath).Length > 0)
             return null;
-        return error.Length > 0 ? error.Split('\n')[^1].Trim() : "Запись завершилась без видео.";
+        return error.Length > 0 ? error.Split('\n')[0].Trim() : "Запись завершилась без видео.";
     }
 
     public async Task StopAsync()

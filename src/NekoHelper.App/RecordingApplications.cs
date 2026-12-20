@@ -3,11 +3,19 @@ using NAudio.CoreAudioApi;
 
 namespace NekoHelper.App;
 
+internal sealed class RecordingAppSelection(bool enabledByDefault, IEnumerable<string> exceptions)
+{
+    private readonly HashSet<string> overrides = new(exceptions, StringComparer.OrdinalIgnoreCase);
+    public bool EnabledByDefault { get; } = enabledByDefault;
+    public int OverrideCount => overrides.Count;
+    public bool Includes(string name) => EnabledByDefault != overrides.Contains(name);
+}
+
 internal sealed record RecordingApplication(string Name, int[] ProcessIds)
 {
     public bool Enabled { get; set; }
 
-    public static RecordingApplication[] Find()
+    public static RecordingApplication[] Find(bool audioSessionsOnly = false)
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
             return [];
@@ -38,7 +46,7 @@ internal sealed record RecordingApplication(string Name, int[] ProcessIds)
                     if (process.Id == Environment.ProcessId)
                         continue;
                     bool hasWindow = process.MainWindowHandle != 0;
-                    if (hasWindow || audioProcesses.Contains(process.Id))
+                    if ((!audioSessionsOnly && hasWindow) || audioProcesses.Contains(process.Id))
                         processes.Add((process.ProcessName, process.Id, hasWindow));
                 }
                 catch (InvalidOperationException) { }
@@ -50,7 +58,7 @@ internal sealed record RecordingApplication(string Name, int[] ProcessIds)
             .OrderBy(group => group.Key, StringComparer.CurrentCultureIgnoreCase)
             .Select(group =>
             {
-                var windows = group.Where(process => process.HasWindow).ToArray();
+                var windows = audioSessionsOnly ? [] : group.Where(process => process.HasWindow).ToArray();
                 return new RecordingApplication(group.Key,
                     (windows.Length > 0 ? windows.AsEnumerable() : group).Select(process => process.Id).ToArray());
             })

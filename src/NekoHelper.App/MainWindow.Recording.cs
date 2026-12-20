@@ -21,6 +21,7 @@ public partial class MainWindow
         RecordingQuality.ItemsSource = RecordingPreset.All;
         RecordingQuality.SelectedIndex = Math.Clamp(settings.RecordingQuality, 0, RecordingPreset.All.Length - 1);
         RecordingStatus.Text = "Формат записи · MKV";
+        UpdateRecordingAppSummary();
     }
 
     private void RefreshRecordingSources(object sender, RoutedEventArgs e)
@@ -49,10 +50,7 @@ public partial class MainWindow
             RecordingMicrophone.ItemsSource = new[] { NoMicrophone }.Concat(inputs);
             RecordingMicrophone.SelectedItem = inputs.FirstOrDefault(input =>
                 settings.RecordingAudioInputs?.Contains(input.Id) == true) ?? NoMicrophone;
-            recordingApps = RecordingApplication.Find();
-            foreach (var app in recordingApps)
-                app.Enabled = settings.RecordingApplications?.Contains(app.Name, StringComparer.OrdinalIgnoreCase) == true;
-            RecordingAppList.ItemsSource = recordingApps;
+            RefreshRecordingApps();
             audioInputsLoaded = true;
             RecordingAudioStatus.Text = !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348)
                 ? "Для выбора приложений нужна Windows сборки 20348 или новее."
@@ -67,6 +65,36 @@ public partial class MainWindow
         {
             loadingAudioInputs = false;
             StartRecordingButton.IsEnabled = true;
+        }
+    }
+
+    private RecordingAppSelection CurrentRecordingAppSelection() =>
+        new(settings.RecordingAllApplications, settings.RecordingApplications ?? []);
+
+    private void RefreshRecordingApps()
+    {
+        var selection = CurrentRecordingAppSelection();
+        recordingApps = RecordingApplication.Find();
+        foreach (var app in recordingApps)
+            app.Enabled = selection.Includes(app.Name);
+        RecordingAppList.ItemsSource = recordingApps;
+    }
+
+    private void ToggleRecordingAppPicker(object sender, RoutedEventArgs e)
+    {
+        if (RecordingAppPicker.IsOpen)
+        {
+            RecordingAppPicker.IsOpen = false;
+            return;
+        }
+        try
+        {
+            RefreshRecordingApps();
+            RecordingAppPicker.IsOpen = true;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException)
+        {
+            RecordingAudioStatus.Text = ex.Message;
         }
     }
 
@@ -88,8 +116,7 @@ public partial class MainWindow
             return;
         foreach (var app in recordingApps)
             app.Enabled = enabled;
-        if (!enabled)
-            settings = settings with { RecordingApplications = [] };
+        settings = settings with { RecordingAllApplications = enabled, RecordingApplications = [] };
         RecordingAppList.Items.Refresh();
         SaveRecordingAudio();
     }
@@ -97,15 +124,29 @@ public partial class MainWindow
     private void SaveRecordingAudio()
     {
         var visibleNames = recordingApps.Select(app => app.Name);
-        var enabledNames = recordingApps.Where(app => app.Enabled).Select(app => app.Name);
+        var overrides = recordingApps.Where(app => app.Enabled != settings.RecordingAllApplications)
+            .Select(app => app.Name);
         settings = settings with
         {
             RecordingAudioInputs = SelectedMicrophone is { } microphone ? [microphone] : [],
             RecordingApplications = [.. (settings.RecordingApplications ?? []).Except(visibleNames,
-                StringComparer.OrdinalIgnoreCase), .. enabledNames]
+                StringComparer.OrdinalIgnoreCase), .. overrides]
         };
         SaveSettings();
+        UpdateRecordingAppSummary();
         UpdateRecordingEstimate();
+    }
+
+    private void UpdateRecordingAppSummary()
+    {
+        var selection = CurrentRecordingAppSelection();
+        RecordingAppSummary.Text = (selection.EnabledByDefault, selection.OverrideCount) switch
+        {
+            (true, 0) => "Все приложения",
+            (true, var count) => $"Все приложения · исключено: {count}",
+            (false, 0) => "Без звука приложений",
+            (false, var count) => $"Выбрано приложений: {count}"
+        };
     }
 
     private void RecordingQualityChanged(object sender, SelectionChangedEventArgs e)
@@ -126,7 +167,8 @@ public partial class MainWindow
     {
         if (RecordingQuality.SelectedItem is RecordingPreset preset)
         {
-            int audioKbps = SelectedMicrophone is not null || recordingApps.Any(app => app.Enabled)
+            var selection = CurrentRecordingAppSelection();
+            int audioKbps = SelectedMicrophone is not null || selection.EnabledByDefault || selection.OverrideCount > 0
                 ? ScreenRecording.AudioKbps : 0;
             RecordingEstimate.Text = $"Около {(preset.VideoKbps + audioKbps) * 60 / 8000.0:0.#} МБ за минуту";
         }
@@ -144,11 +186,8 @@ public partial class MainWindow
 
         try
         {
-            var enabled = recordingApps.Where(app => app.Enabled).Select(app => app.Name)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            int[] processIds = enabled.Count == 0 ? [] : RecordingApplication.Find()
-                .Where(app => enabled.Contains(app.Name)).SelectMany(app => app.ProcessIds).Distinct().ToArray();
-            using var session = ScreenRecording.Start(selected, preset, SelectedMicrophone, processIds);
+            RecordingAppPicker.IsOpen = false;
+            using var session = ScreenRecording.Start(selected, preset, SelectedMicrophone, CurrentRecordingAppSelection());
             recording = session;
             StartRecordingButton.IsEnabled = RecordingOptions.IsEnabled = false;
             StopRecordingButton.IsEnabled = true;

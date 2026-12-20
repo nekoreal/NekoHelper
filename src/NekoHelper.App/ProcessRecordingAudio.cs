@@ -1,5 +1,6 @@
 using System.IO;
 using System.IO.Pipes;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using NAudio.CoreAudioApi;
 using NAudio.CoreAudioApi.Interfaces;
@@ -18,59 +19,138 @@ internal sealed class ProcessRecordingAudio : IDisposable
     public string Path { get; }
     public Task Completion { get; }
 
-    public ProcessRecordingAudio(int[] processIds)
+    public ProcessRecordingAudio(Func<int[]> findProcesses)
     {
         string name = $"NekoHelper-Recording-{Guid.NewGuid():N}";
         Path = $@"\\.\pipe\{name}";
         pipe = new NamedPipeServerStream(name, PipeDirection.Out, 1, PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        Completion = Task.Run(() => CaptureAsync(processIds, stop.Token));
+        Completion = Task.Run(() => CaptureAsync(findProcesses, stop.Token));
     }
 
-    private async Task CaptureAsync(int[] processIds, CancellationToken token)
+    private async Task CaptureAsync(Func<int[]> findProcesses, CancellationToken token)
     {
-        var inputs = new List<Input>();
+        var inputs = new Dictionary<int, Input>();
+        var pending = new Dictionary<int, Task<Input>>();
+        var retryAfter = new Dictionary<int, long>();
+        var desired = new HashSet<int>();
+        Task<int[]>? scan = null;
+        long nextScan = 0;
         try
         {
             await pipe.WaitForConnectionAsync(token).ConfigureAwait(false);
-            foreach (int processId in processIds)
-                inputs.Add(await Input.OpenAsync(processId, token).ConfigureAwait(false));
-
-            var mixer = new MixingSampleProvider(inputs.Select(input => input.Buffer.ToSampleProvider()))
+            var mixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels))
                 { ReadFully = true };
             var output = new SampleToWaveProvider16(mixer);
             byte[] packet = new byte[Format.AverageBytesPerSecond / 50];
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
-                foreach (var input in inputs)
-                    input.Read();
+                long now = Environment.TickCount64;
+                if (scan is { IsCompleted: true })
+                {
+                    try { desired = (await scan.ConfigureAwait(false)).ToHashSet(); }
+                    catch (Exception error) when (error is COMException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                    {
+                        Debug.WriteLine(error);
+                    }
+                    scan = null;
+                    foreach (int id in inputs.Keys.Where(id => !desired.Contains(id)).ToArray())
+                        RemoveInput(id);
+                    foreach (int id in retryAfter.Keys.Where(id => !desired.Contains(id)).ToArray())
+                        retryAfter.Remove(id);
+                    foreach (int id in desired)
+                        if (!inputs.ContainsKey(id) && !pending.ContainsKey(id) && retryAfter.GetValueOrDefault(id) <= now)
+                            pending.Add(id, Task.Run(() => Input.OpenAsync(id, token), token));
+                }
+                if (scan is null && now >= nextScan)
+                {
+                    scan = Task.Run(findProcesses, token);
+                    nextScan = now + 750;
+                }
+
+                foreach (var (id, opening) in pending.Where(entry => entry.Value.IsCompleted).ToArray())
+                {
+                    pending.Remove(id);
+                    try
+                    {
+                        var input = await opening.ConfigureAwait(false);
+                        if (desired.Contains(id))
+                        {
+                            inputs.Add(id, input);
+                            mixer.AddMixerInput(input.Samples);
+                        }
+                        else
+                            input.Dispose();
+                    }
+                    catch (Exception error) when (error is COMException or TimeoutException)
+                    {
+                        Debug.WriteLine(error);
+                        retryAfter[id] = now + 4000;
+                    }
+                }
+                foreach (var (id, input) in inputs.ToArray())
+                {
+                    try { input.Read(); }
+                    catch (COMException error)
+                    {
+                        Debug.WriteLine(error);
+                        RemoveInput(id);
+                        retryAfter[id] = now + 4000;
+                    }
+                }
                 output.Read(packet, 0, packet.Length);
                 await pipe.WriteAsync(packet, token).ConfigureAwait(false);
+            }
+
+            void RemoveInput(int id)
+            {
+                var input = inputs[id];
+                mixer.RemoveMixerInput(input.Samples);
+                inputs.Remove(id);
+                input.Dispose();
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (IOException) when (token.IsCancellationRequested || !pipe.IsConnected) { }
         finally
         {
-            foreach (var input in inputs)
-                input.Dispose();
             pipe.Dispose();
+            foreach (var input in inputs.Values)
+                input.Dispose();
+            if (scan is not null)
+            {
+                try { await scan.ConfigureAwait(false); }
+                catch (Exception error) { Debug.WriteLine(error); }
+            }
+            foreach (var opening in pending.Values)
+            {
+                try { (await opening.ConfigureAwait(false)).Dispose(); }
+                catch (Exception error) { Debug.WriteLine(error); }
+            }
         }
     }
 
     public void Stop() => stop.Cancel();
     public void Dispose() => stop.Dispose();
 
-    private sealed class Input(AudioClient client) : IDisposable
+    private sealed class Input : IDisposable
     {
+        private readonly AudioClient client;
         private byte[] packet = [];
         private AudioCaptureClient Capture => client.AudioCaptureClient;
-        public BufferedWaveProvider Buffer { get; } = new(Format)
+        private readonly BufferedWaveProvider buffer = new(Format)
         {
             BufferDuration = TimeSpan.FromMilliseconds(250),
             DiscardOnBufferOverflow = true
         };
+        public ISampleProvider Samples { get; }
+
+        private Input(AudioClient client)
+        {
+            this.client = client;
+            Samples = buffer.ToSampleProvider();
+        }
 
         public static async Task<Input> OpenAsync(int processId, CancellationToken token)
         {
@@ -125,7 +205,7 @@ internal sealed class ProcessRecordingAudio : IDisposable
                         Array.Clear(packet, 0, size);
                     else
                         Marshal.Copy(data, packet, 0, size);
-                    Buffer.AddSamples(packet, 0, size);
+                    buffer.AddSamples(packet, 0, size);
                 }
                 finally { capture.ReleaseBuffer(frames); }
             }
