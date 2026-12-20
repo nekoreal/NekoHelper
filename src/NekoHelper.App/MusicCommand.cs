@@ -46,8 +46,9 @@ internal readonly record struct MusicCommand(MusicAction Action, string Argument
 
     public static int? ReadPercent(string input)
     {
-        string text = input.Replace("%", "").Trim();
-        string[] words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        string text = input.Trim().TrimEnd('.', ',', '!', '?', '…', ';', ':')
+            .TrimEnd().TrimEnd('%').TrimEnd().ToLowerInvariant();
+        string[] words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (words.LastOrDefault() is "процентов" or "процента" or "процент")
             words = words[..^1];
         if (words.Length == 1 && int.TryParse(words[0], out int value) && value is >= 0 and <= 100)
