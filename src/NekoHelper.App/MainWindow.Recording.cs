@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -10,7 +11,8 @@ public partial class MainWindow
 {
     private ScreenRecording? recording;
     private Task? recordingStop;
-    private RecordingAudioInput[] audioInputs = [];
+    private RecordingApplication[] recordingApps = [];
+    private static readonly RecordingAudioInput NoMicrophone = new("Без микрофона", null);
     private bool loadingAudioInputs;
     private bool audioInputsLoaded;
 
@@ -44,17 +46,20 @@ public partial class MainWindow
         {
             RecordingAudioStatus.Text = "Обновляю список аудиовходов…";
             var inputs = await ScreenRecording.FindAudioInputsAsync();
-            foreach (var input in inputs)
-                input.Enabled = settings.RecordingAudioInputs?.Contains(input.Id) == true;
-            audioInputs = inputs;
-            RecordingAudioInputs.ItemsSource = inputs;
+            RecordingMicrophone.ItemsSource = new[] { NoMicrophone }.Concat(inputs);
+            RecordingMicrophone.SelectedItem = inputs.FirstOrDefault(input =>
+                settings.RecordingAudioInputs?.Contains(input.Id) == true) ?? NoMicrophone;
+            recordingApps = RecordingApplication.Find();
+            foreach (var app in recordingApps)
+                app.Enabled = settings.RecordingApplications?.Contains(app.Name, StringComparer.OrdinalIgnoreCase) == true;
+            RecordingAppList.ItemsSource = recordingApps;
             audioInputsLoaded = true;
-            RecordingAudioStatus.Text = inputs.Length == 0
-                ? "Аудиовходы не найдены."
-                : "Отметь нужные входы. Без отметок сохраняется только видео.";
+            RecordingAudioStatus.Text = !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348)
+                ? "Для выбора приложений нужна Windows сборки 20348 или новее."
+                : recordingApps.Length == 0 ? "Открой нужное приложение и обнови список." : "";
             UpdateRecordingEstimate();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or COMException)
         {
             RecordingAudioStatus.Text = ex.Message;
         }
@@ -69,9 +74,36 @@ public partial class MainWindow
     {
         if (loadingAudioInputs)
             return;
-        if (sender is CheckBox { DataContext: RecordingAudioInput input } checkBox)
-            input.Enabled = checkBox.IsChecked == true;
-        settings = settings with { RecordingAudioInputs = SelectedRecordingAudio() };
+        if (sender is CheckBox { DataContext: RecordingApplication app } checkBox)
+            app.Enabled = checkBox.IsChecked == true;
+        SaveRecordingAudio();
+    }
+
+    private void EnableAllRecordingApps(object sender, RoutedEventArgs e) => SetRecordingApps(true);
+    private void DisableAllRecordingApps(object sender, RoutedEventArgs e) => SetRecordingApps(false);
+
+    private void SetRecordingApps(bool enabled)
+    {
+        if (loadingAudioInputs)
+            return;
+        foreach (var app in recordingApps)
+            app.Enabled = enabled;
+        if (!enabled)
+            settings = settings with { RecordingApplications = [] };
+        RecordingAppList.Items.Refresh();
+        SaveRecordingAudio();
+    }
+
+    private void SaveRecordingAudio()
+    {
+        var visibleNames = recordingApps.Select(app => app.Name);
+        var enabledNames = recordingApps.Where(app => app.Enabled).Select(app => app.Name);
+        settings = settings with
+        {
+            RecordingAudioInputs = SelectedMicrophone is { } microphone ? [microphone] : [],
+            RecordingApplications = [.. (settings.RecordingApplications ?? []).Except(visibleNames,
+                StringComparer.OrdinalIgnoreCase), .. enabledNames]
+        };
         SaveSettings();
         UpdateRecordingEstimate();
     }
@@ -88,14 +120,14 @@ public partial class MainWindow
         }
     }
 
-    private string[] SelectedRecordingAudio() =>
-        audioInputs.Where(input => input.Enabled).Select(input => input.Id).ToArray();
+    private string? SelectedMicrophone => (RecordingMicrophone?.SelectedItem as RecordingAudioInput)?.Id;
 
     private void UpdateRecordingEstimate()
     {
         if (RecordingQuality.SelectedItem is RecordingPreset preset)
         {
-            int audioKbps = audioInputs.Any(input => input.Enabled) ? ScreenRecording.AudioKbps : 0;
+            int audioKbps = SelectedMicrophone is not null || recordingApps.Any(app => app.Enabled)
+                ? ScreenRecording.AudioKbps : 0;
             RecordingEstimate.Text = $"Около {(preset.VideoKbps + audioKbps) * 60 / 8000.0:0.#} МБ за минуту";
         }
     }
@@ -112,7 +144,11 @@ public partial class MainWindow
 
         try
         {
-            using var session = ScreenRecording.Start(selected, preset, SelectedRecordingAudio());
+            var enabled = recordingApps.Where(app => app.Enabled).Select(app => app.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            int[] processIds = enabled.Count == 0 ? [] : RecordingApplication.Find()
+                .Where(app => enabled.Contains(app.Name)).SelectMany(app => app.ProcessIds).Distinct().ToArray();
+            using var session = ScreenRecording.Start(selected, preset, SelectedMicrophone, processIds);
             recording = session;
             StartRecordingButton.IsEnabled = RecordingOptions.IsEnabled = false;
             StopRecordingButton.IsEnabled = true;
@@ -124,7 +160,7 @@ public partial class MainWindow
                 ? $"Сохранено · {Path.GetFileName(session.FilePath)}"
                 : $"Ошибка записи · {error}";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or COMException)
         {
             RecordingStatus.Text = ex.Message;
         }

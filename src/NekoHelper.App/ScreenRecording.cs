@@ -55,11 +55,13 @@ internal sealed class ScreenRecording : IDisposable
 
     private readonly Process process;
     private readonly Task<string> errors;
+    private readonly ProcessRecordingAudio? applicationAudio;
     public string FilePath { get; }
 
-    private ScreenRecording(Process process, string filePath)
+    private ScreenRecording(Process process, string filePath, ProcessRecordingAudio? applicationAudio)
     {
         this.process = process;
+        this.applicationAudio = applicationAudio;
         FilePath = filePath;
         errors = process.StandardError.ReadToEndAsync();
     }
@@ -101,7 +103,8 @@ internal sealed class ScreenRecording : IDisposable
         return tool;
     }
 
-    public static ScreenRecording Start(RecordingSource source, RecordingPreset preset, string[] audioInputs)
+    public static ScreenRecording Start(RecordingSource source, RecordingPreset preset, string? microphone,
+        int[] audioProcesses)
     {
         string tool = ResolveTool();
         if (source.Window != 0 && (GetWindowThreadProcessId(source.Window, out uint owner) == 0 ||
@@ -129,25 +132,44 @@ internal sealed class ScreenRecording : IDisposable
         {
             Add("-i", $"hwnd={source.Id}");
         }
-        foreach (string input in audioInputs)
-            Add("-thread_queue_size", "128", "-f", "dshow", "-audio_buffer_size", "100", "-i", $"audio={input}");
-        Add("-map", "0:v");
-        if (audioInputs.Length == 1)
-            Add("-map", "1:a");
-        else if (audioInputs.Length > 1)
+        int audioCount = microphone is null ? 0 : 1;
+        if (microphone is not null)
+            Add("-thread_queue_size", "128", "-f", "dshow", "-audio_buffer_size", "100", "-i", $"audio={microphone}");
+        var appAudio = audioProcesses.Length > 0 ? new ProcessRecordingAudio(audioProcesses) : null;
+        if (appAudio is not null)
         {
-            string streams = string.Concat(Enumerable.Range(1, audioInputs.Length).Select(index => $"[{index}:a]"));
-            Add("-filter_complex", $"{streams}amix=inputs={audioInputs.Length}:dropout_transition=0:normalize=1[mix]",
-                "-map", "[mix]");
+            Add("-thread_queue_size", "128", "-f", "s16le",
+                "-ar", ProcessRecordingAudio.SampleRate.ToString(CultureInfo.InvariantCulture),
+                "-ac", ProcessRecordingAudio.Channels.ToString(CultureInfo.InvariantCulture),
+                "-probesize", "32", "-analyzeduration", "1", "-i", appAudio.Path);
+            audioCount++;
         }
-        if (audioInputs.Length > 0)
+        Add("-map", "0:v");
+        if (audioCount == 1)
+            Add("-map", "1:a");
+        else if (audioCount == 2)
+            Add("-filter_complex", "[1:a][2:a]amix=inputs=2:dropout_transition=0:normalize=1[mix]", "-map", "[mix]");
+        if (audioCount > 0)
             Add("-c:a", "aac", "-b:a", FormattableString.Invariant($"{AudioKbps}k"));
         string bitrate = FormattableString.Invariant($"{preset.VideoKbps}k");
         Add("-vf", FormattableString.Invariant($"scale=-2:trunc(min(ih\\,{preset.Height})/2)*2"),
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
             "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate, file);
-        return new ScreenRecording(Process.Start(start) ??
-            throw new InvalidOperationException("Не удалось запустить FFmpeg."), file);
+        try
+        {
+            return new ScreenRecording(Process.Start(start) ??
+                throw new InvalidOperationException("Не удалось запустить FFmpeg."), file, appAudio);
+        }
+        catch
+        {
+            if (appAudio is not null)
+            {
+                appAudio.Stop();
+                try { appAudio.Completion.GetAwaiter().GetResult(); }
+                finally { appAudio.Dispose(); }
+            }
+            throw;
+        }
 
         void Add(params string[] arguments)
         {
@@ -160,6 +182,15 @@ internal sealed class ScreenRecording : IDisposable
     {
         await process.WaitForExitAsync().ConfigureAwait(false);
         string error = (await errors.ConfigureAwait(false)).Trim();
+        if (applicationAudio is { } audio)
+        {
+            audio.Stop();
+            try { await audio.Completion.ConfigureAwait(false); }
+            catch (Exception ex) when (ex is COMException or TimeoutException or IOException)
+            {
+                return $"Звук приложений: {ex.Message}";
+            }
+        }
         if (process.ExitCode == 0 && File.Exists(FilePath) && new FileInfo(FilePath).Length > 0)
             return null;
         return error.Length > 0 ? error.Split('\n')[^1].Trim() : "Запись завершилась без видео.";
@@ -186,7 +217,11 @@ internal sealed class ScreenRecording : IDisposable
         }
     }
 
-    public void Dispose() => process.Dispose();
+    public void Dispose()
+    {
+        applicationAudio?.Dispose();
+        process.Dispose();
+    }
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
@@ -196,7 +231,4 @@ internal sealed class ScreenRecording : IDisposable
     private static extern bool IsIconic(nint window);
 }
 
-internal sealed record RecordingAudioInput(string Label, string Id)
-{
-    public bool Enabled { get; set; }
-}
+internal sealed record RecordingAudioInput(string Label, string? Id);
