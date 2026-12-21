@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -6,7 +7,7 @@ namespace NekoHelper.App;
 
 public partial class MainWindow
 {
-    private sealed record StepOption(StepKind Kind, string Label);
+    private sealed record StepOption(StepKind Kind, string Label, string Description);
     private sealed record NoticeColorOption(NoticeColor Color, string Label);
 
     private static readonly NoticeColorOption[] NoticeColors =
@@ -16,41 +17,72 @@ public partial class MainWindow
         new(NoticeColor.Red, "Красный"), new(NoticeColor.Purple, "Фиолетовый")
     ];
 
+    private sealed record AvatarColorOption(string Label, string Hex);
+
+    private static readonly AvatarColorOption[] AvatarColors =
+    [
+        new("Без обводки", ""), new("Красный", "#F07079"), new("Оранжевый", "#EDA76B"),
+        new("Жёлтый", "#F4D572"), new("Зелёный", "#71D4A0"), new("Голубой", "#77C7F0"),
+        new("Фиолетовый", "#B498EF"), new("Розовый", "#F2A1CD"), new("Белый", "#E6E8EE")
+    ];
+
     private static readonly StepOption[] StepOptions =
     [
-        new(StepKind.Wait, "Ожидание"), new(StepKind.Call, "Вызвать команду"),
-        new(StepKind.ShowNotification, "Показать уведомление"),
-        new(StepKind.StartGame, "Запустить игру"),
-        new(StepKind.StartRecording, "Начать запись"), new(StepKind.StopRecording, "Остановить запись"),
-        new(StepKind.ToggleRecording, "Переключить запись"),
-        new(StepKind.StartReplay, "Включить мгновенный повтор"), new(StepKind.StopReplay, "Выключить мгновенный повтор"),
-        new(StepKind.ToggleReplay, "Переключить мгновенный повтор"), new(StepKind.SaveReplay, "Сохранить повтор"),
-        new(StepKind.Open, "Открыть по названию"), new(StepKind.Close, "Закрыть по названию"),
-        new(StepKind.Tab, "Открыть вкладку"), new(StepKind.OpenExe, "Запустить .exe"),
-        new(StepKind.CloseExe, "Закрыть .exe"), new(StepKind.Volume, "Громкость музыки"),
-        new(StepKind.Music, "Включить музыку"), new(StepKind.PlayTrack, "Включить трек"), new(StepKind.Speak, "Озвучить текст"),
-        new(StepKind.Video, "Искать видео на YouTube"), new(StepKind.SearchWeb, "Искать в Google"), new(StepKind.SearchMusic, "Поиск музыки"),
-        new(StepKind.SelectTab, "Выбрать вкладку"), new(StepKind.CloseTab, "Закрыть текущую вкладку"),
-        new(StepKind.OpenInBrowser, "Открыть вкладку в браузере Windows"),
-        new(StepKind.PauseMusic, "Пауза музыки"), new(StepKind.StopMusic, "Остановить музыку"),
-        new(StepKind.NextTrack, "Следующий трек"), new(StepKind.PreviousTrack, "Предыдущий трек"),
-        new(StepKind.MusicLouder, "Музыку громче"), new(StepKind.MusicQuieter, "Музыку тише"),
-        new(StepKind.ShowMusic, "Показать плеер"), new(StepKind.ShowOverlay, "Показать оверлей"),
-        new(StepKind.HideOverlay, "Скрыть оверлей"), new(StepKind.BuiltIn, "Другие встроенные команды")
+        new(StepKind.Wait, "Ожидание", "Ждёт указанное число секунд перед следующим действием."),
+        new(StepKind.Call, "Вызвать команду", "Выполняет другую команду вместе с её действиями."),
+        new(StepKind.ScheduleReminder, "Поставить напоминание", "Устанавливает таймер или напоминание на указанное время. Ника озвучит его, когда время выйдет."),
+        new(StepKind.SetNotifications, "Переключить уведомления", "Включает или выключает всплывающие уведомления. Пустое поле меняет текущее состояние."),
+        new(StepKind.ShowNotification, "Показать уведомление", "Показывает уведомление с заданными текстом, цветом и временем на экране."),
+        new(StepKind.SetAvatarColor, "Сменить цвет аватара", "Меняет цвет обводки аватара. Пустое поле убирает обводку."),
+        new(StepKind.SwitchMode, "Переключить режим", "Включает выбранный режим и выполняет его действия."),
+        new(StepKind.StartGame, "Запустить игру", "Запускает игру Steam по названию. Если поле пустое, открывает список установленных игр."),
+        new(StepKind.StartRecording, "Начать запись", "Начинает запись с источниками и качеством из настроек."),
+        new(StepKind.StopRecording, "Остановить запись", "Завершает текущую запись и сохраняет файл."),
+        new(StepKind.ToggleRecording, "Переключить запись", "Начинает запись или завершает её, если она уже идёт."),
+        new(StepKind.StartReplay, "Включить мгновенный повтор", "Начинает сохранять последние минуты происходящего в буфер."),
+        new(StepKind.StopReplay, "Выключить мгновенный повтор", "Останавливает буфер мгновенного повтора."),
+        new(StepKind.ToggleReplay, "Переключить мгновенный повтор", "Включает или выключает буфер мгновенного повтора."),
+        new(StepKind.ShowLastReplay, "Показать последний повтор", "Открывает последний сохранённый повтор в плеере Windows по умолчанию."),
+        new(StepKind.SaveReplay, "Сохранить повтор", "Сохраняет последние секунды или минуты из буфера в видеофайл."),
+        new(StepKind.Open, "Открыть по названию", "Открывает приложение или сайт по названию."),
+        new(StepKind.Close, "Закрыть по названию", "Закрывает окно запущенного приложения по названию."),
+        new(StepKind.Tab, "Открыть вкладку", "Открывает ссылку или поиск по введённому тексту во вкладке оверлея."),
+        new(StepKind.OpenExe, "Запустить .exe", "Запускает программу по пути к её EXE-файлу."),
+        new(StepKind.CloseExe, "Закрыть .exe", "Закрывает запущенную программу по пути к её EXE-файлу."),
+        new(StepKind.Volume, "Громкость музыки", "Устанавливает громкость плеера Ники от 0 до 100%."),
+        new(StepKind.Music, "Включить музыку", "Включает музыку из выбранной категории или продолжает текущую."),
+        new(StepKind.PlayTrack, "Включить трек", "Ищет трек во всех категориях и включает его в найденной категории."),
+        new(StepKind.Speak, "Озвучить текст", "Озвучивает текст. Из нескольких строк выбирает одну случайно."),
+        new(StepKind.Video, "Искать видео на YouTube", "Открывает результаты поиска YouTube во вкладке оверлея."),
+        new(StepKind.SearchWeb, "Искать в Google", "Открывает результаты поиска Google во вкладке оверлея."),
+        new(StepKind.SearchMusic, "Поиск музыки", "Открывает окно поиска музыки. Можно сразу передать запрос."),
+        new(StepKind.SelectTab, "Выбрать вкладку", "Переключается на уже открытую вкладку по её названию."),
+        new(StepKind.CloseTab, "Закрыть текущую вкладку", "Закрывает текущую вкладку оверлея."),
+        new(StepKind.OpenInBrowser, "Открыть вкладку в браузере Windows", "Открывает текущую вкладку в браузере Windows по умолчанию."),
+        new(StepKind.PauseMusic, "Пауза музыки", "Ставит текущую музыку на паузу."),
+        new(StepKind.StopMusic, "Остановить музыку", "Останавливает воспроизведение музыки."),
+        new(StepKind.NextTrack, "Следующий трек", "Включает следующий трек в текущей категории."),
+        new(StepKind.PreviousTrack, "Предыдущий трек", "Включает предыдущий трек в текущей категории."),
+        new(StepKind.MusicLouder, "Музыку громче", "Увеличивает громкость плеера Ники."),
+        new(StepKind.MusicQuieter, "Музыку тише", "Уменьшает громкость плеера Ники."),
+        new(StepKind.ShowMusic, "Показать плеер", "Открывает музыкальный плеер."),
+        new(StepKind.ShowOverlay, "Показать оверлей", "Открывает основную панель Ники."),
+        new(StepKind.HideOverlay, "Скрыть оверлей", "Скрывает окна оверлея."),
+        new(StepKind.BuiltIn, "Другие встроенные команды", "Выполняет встроенную команду по введённой фразе.")
     ];
 
     private static readonly string[] MusicAndVideoCommands =
     [
         "видео", "найди музыку", "открой плеер", "включи песню", "включи музыку", "продолжи музыку", "пауза музыки", "останови музыку",
         "скрой оверлей", "начни запись", "останови запись", "включи мгновенный повтор", "выключи мгновенный повтор",
-        "сохрани повтор",
+        "сохрани повтор", "покажи последний повтор",
         "следующий трек", "предыдущий трек", "включи категорию", "громкость музыки", "музыку громче", "музыку тише"
     ];
 
     private static bool HasNoArgument(StepKind kind) => kind is StepKind.PauseMusic or StepKind.StopMusic or StepKind.NextTrack
         or StepKind.PreviousTrack or StepKind.MusicLouder or StepKind.MusicQuieter or StepKind.ShowMusic or StepKind.CloseTab
         or StepKind.OpenInBrowser or StepKind.ShowOverlay or StepKind.HideOverlay or StepKind.StartRecording
-        or StepKind.StopRecording or StepKind.ToggleRecording or StepKind.StartReplay or StepKind.StopReplay or StepKind.ToggleReplay;
+        or StepKind.StopRecording or StepKind.ToggleRecording or StepKind.StartReplay or StepKind.StopReplay or StepKind.ToggleReplay or StepKind.ShowLastReplay;
 
     private static CommandStep[] GetEditableSteps(AppCommand command)
     {
@@ -58,6 +90,9 @@ public partial class MainWindow
             return steps.Select(UpgradeGameStep).ToArray();
         if (command.ExePath.Length > 0)
             return [new(StepKind.OpenExe, command.ExePath)];
+        if (command.BuiltInCommand is { } modeCommand && ModeCommands.Contains(modeCommand) &&
+            TryModeCommand(modeCommand, out var mode))
+            return [new(StepKind.SwitchMode, CommandForMode(mode))];
         if (command.BuiltInCommand is { } builtin && CommandText.Parse(builtin) is { Kind: CommandKind.StartGame } game)
             return [new(StepKind.StartGame, game.Argument.Length == 0 ? "{запрос}" : game.Argument)];
         return command.BuiltInCommand?.ToLowerInvariant() switch
@@ -68,6 +103,7 @@ public partial class MainWindow
             "останови запись" => [new(StepKind.StopRecording, "")],
             "включи мгновенный повтор" => [new(StepKind.StartReplay, "")],
             "выключи мгновенный повтор" => [new(StepKind.StopReplay, "")],
+            "покажи последний повтор" => [new(StepKind.ShowLastReplay, "")],
             "сохрани повтор" => [new(StepKind.SaveReplay, "{запрос}")],
             "скрой оверлей" => [new(StepKind.HideOverlay, "")],
             "включи трек" or "включи песню" => [new(StepKind.PlayTrack, "{запрос}")],
@@ -118,8 +154,11 @@ public partial class MainWindow
             AddCard(new(option.Kind, option.Kind == StepKind.Wait ? "1" : ""), true);
     }
 
-    private void AddCard(CommandStep step, bool expanded)
+    private void AddCard(CommandStep step, bool expanded, Panel? stepsPanel = null)
     {
+        if (step.Kind == StepKind.PickSteamGame)
+            step = new(StepKind.StartGame, "");
+        var cards = (stepsPanel ?? CommandSteps).Children;
         var card = new Expander { IsExpanded = expanded, Foreground = Foreground,
             Background = System.Windows.Media.Brushes.Transparent, Margin = new Thickness(0, 0, 0, 6) };
         var box = new Border { Child = card, Padding = new Thickness(8), CornerRadius = new CornerRadius(9),
@@ -127,7 +166,9 @@ public partial class MainWindow
             Margin = new Thickness(0, 0, 0, 6) };
         var fields = new StackPanel { Margin = new Thickness(4, 8, 4, 0) };
         card.Content = fields;
-        var kind = new ComboBox { ItemsSource = StepOptions, DisplayMemberPath = "Label" };
+        var kind = new ComboBox { ItemsSource = StepOptions, DisplayMemberPath = nameof(StepOption.Label) };
+        ComboSearch.SetEnabled(kind, true);
+        kind.SetResourceReference(ItemsControl.ItemContainerStyleProperty, "NikaActionComboRow");
         var argument = new TextBox { Text = step.Argument, TextWrapping = TextWrapping.Wrap, MaxHeight = 120,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 4) };
@@ -174,15 +215,15 @@ public partial class MainWindow
         });
         void Move(int offset)
         {
-            int index = CommandSteps.Children.IndexOf(box);
-            if (index + offset < 0 || index + offset >= CommandSteps.Children.Count)
+            int index = cards.IndexOf(box);
+            if (index + offset < 0 || index + offset >= cards.Count)
                 return;
-            CommandSteps.Children.RemoveAt(index);
-            CommandSteps.Children.Insert(index + offset, box);
+            cards.RemoveAt(index);
+            cards.Insert(index + offset, box);
         }
         ActionButton("↑", () => Move(-1));
         ActionButton("↓", () => Move(1));
-        ActionButton("Удалить", () => CommandSteps.Children.Remove(box));
+        ActionButton("Удалить", () => cards.Remove(box));
         var summary = new TextBlock { TextWrapping = TextWrapping.Wrap };
         card.Header = summary;
         void Update()
@@ -202,6 +243,8 @@ public partial class MainWindow
         {
             if (choices.SelectedItem is string name)
                 argument.Text = name;
+            else if (choices.SelectedItem is AvatarColorOption color)
+                argument.Text = color.Hex;
         };
         argument.TextChanged += (_, _) => Update();
         showPlayer.Checked += (_, _) => Update();
@@ -222,12 +265,19 @@ public partial class MainWindow
             showPlayer.Visibility = type is StepKind.Music or StepKind.PlayTrack ? Visibility.Visible : Visibility.Collapsed;
             hint.Visibility = argument.Visibility = HasNoArgument(type) ? Visibility.Collapsed : Visibility.Visible;
             browse.Visibility = type is StepKind.OpenExe or StepKind.CloseExe ? Visibility.Visible : Visibility.Collapsed;
-            choices.Visibility = type is StepKind.Music or StepKind.Call or StepKind.StartGame ? Visibility.Visible : Visibility.Collapsed;
+            choices.Visibility = type is StepKind.Music or StepKind.Call or StepKind.StartGame or StepKind.SwitchMode or StepKind.SetAvatarColor or StepKind.SetNotifications
+                ? Visibility.Visible : Visibility.Collapsed;
+            ComboSearch.SetEnabled(choices, type == StepKind.Call);
+            choices.ItemsSource = null;
+            choices.DisplayMemberPath = type == StepKind.SetAvatarColor ? nameof(AvatarColorOption.Label) : "";
             choices.ItemsSource = type switch
             {
                 StepKind.Music => MusicPlayer.LibraryFolders.Select(folder => folder.Label).ToArray(),
                 StepKind.Call => VisibleAppCommands().Select(command => command.Name).ToArray(),
                 StepKind.StartGame => SteamGames.ListInstalled().Select(game => game.Name).ToArray(),
+                StepKind.SetAvatarColor => AvatarColors,
+                StepKind.SetNotifications => new[] { "Включить", "Выключить" },
+                StepKind.SwitchMode => ModeOptions.Select(option => option.Label).Append("Обычный режим").ToArray(),
                 _ => null
             };
             argument.AcceptsReturn = type is StepKind.Speak or StepKind.ShowNotification;
@@ -236,12 +286,16 @@ public partial class MainWindow
             {
                 StepKind.Speak => "По одной реплике на строку. Ника произнесёт одну случайную.",
                 StepKind.ShowNotification => "Текст уведомления. Можно использовать {запрос}.",
+                StepKind.ScheduleReminder => ReminderCommand.Example,
+                StepKind.SetNotifications => "Пусто — переключить. Можно явно выбрать «Включить» или «Выключить».",
+                StepKind.SetAvatarColor => "Выбери цвет или введи #RRGGBB. Пустое поле убирает обводку.",
+                StepKind.SwitchMode => "Выбери режим или используй {запрос}.",
                 StepKind.Wait => "Секунды от 0 до 3600, например 1,5",
                 StepKind.SaveReplay => "Пусто — весь буфер. Можно указать «30 секунд», «2 минуты» или {запрос}.",
                 StepKind.Call => "Выбери команду или впиши её вместе с параметрами",
                 StepKind.Volume => "Громкость музыки от 0 до 100 %",
                 StepKind.Music => "Категория музыки. Пустое поле — текущая.",
-                StepKind.StartGame => "Выбери установленную игру Steam или укажи название. Можно использовать {запрос}.",
+                StepKind.StartGame => "Укажи название или {запрос}. Пустое поле откроет список игр Steam при выполнении.",
                 StepKind.Tab => "Адрес сайта или поисковый запрос",
                 StepKind.OpenExe or StepKind.CloseExe => "Путь к приложению",
                 StepKind.Video or StepKind.SearchWeb => "Поисковый запрос",
@@ -252,7 +306,7 @@ public partial class MainWindow
             Update();
         };
         kind.SelectedItem = StepOptions.First(option => option.Kind == step.Kind);
-        CommandSteps.Children.Add(box);
+        cards.Add(box);
         if (expanded)
             box.BringIntoView();
     }
@@ -272,21 +326,51 @@ public partial class MainWindow
         return row;
     }
 
-    private CommandStep[] ReadCommandSteps() => CommandSteps.Children.OfType<Border>()
+    private CommandStep[] ReadCommandSteps(Panel? stepsPanel = null) => (stepsPanel ?? CommandSteps).Children.OfType<Border>()
         .Select(box => (CommandStep)box.Tag).ToArray();
 
     private static bool TrySeconds(string input, out double seconds) =>
         double.TryParse(input.Replace(',', '.'), System.Globalization.NumberStyles.AllowDecimalPoint,
             System.Globalization.CultureInfo.InvariantCulture, out seconds) && seconds is >= 0 and <= 3600;
 
+    private static bool TryReadAvatarColor(string input, out System.Windows.Media.Color? color)
+    {
+        color = null;
+        string value = input.Trim();
+        if (value.Length == 0)
+            return true;
+        if (value.Length != 7 || value[0] != '#' ||
+            !uint.TryParse(value.AsSpan(1), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint rgb))
+            return false;
+        color = System.Windows.Media.Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+        return true;
+    }
+
+    private static bool TryReadNotifications(string input, out bool? enabled)
+    {
+        string value = CommandText.PhraseKey(input);
+        enabled = value switch
+        {
+            "включить" or "включи" => true,
+            "выключить" or "выключи" => false,
+            _ => null
+        };
+        return enabled.HasValue || string.IsNullOrWhiteSpace(input);
+    }
+
     private static bool ValidStep(CommandStep step) => step.Kind switch
     {
         StepKind.Wait => TrySeconds(step.Argument, out _),
+        StepKind.SetAvatarColor => TryReadAvatarColor(step.Argument, out _),
+        StepKind.SetNotifications => TryReadNotifications(step.Argument, out _),
+        StepKind.ScheduleReminder => step.Argument == "{запрос}" ||
+            (ReminderCommand.TryParse(step.Argument, out var reminder) && reminder is not null),
+        StepKind.SwitchMode => step.Argument == "{запрос}" || TryModeCommand(step.Argument, out _),
         StepKind.SaveReplay => step.Argument == "{запрос}" || InstantReplay.ParseDuration(step.Argument) is not null,
         StepKind.OpenExe or StepKind.CloseExe => Path.IsPathFullyQualified(step.Argument) &&
             Path.GetExtension(step.Argument).Equals(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(step.Argument),
         StepKind.Volume => step.Argument == "{запрос}" || MusicCommand.ReadPercent(step.Argument.ToLowerInvariant()) is not null,
-        _ => HasNoArgument(step.Kind) || step.Kind is StepKind.Music or StepKind.Video or StepKind.SearchMusic || step.Argument.Length > 0
+        _ => HasNoArgument(step.Kind) || step.Kind is StepKind.Music or StepKind.Video or StepKind.SearchMusic or StepKind.StartGame || step.Argument.Length > 0
     };
 
     private (AppCommand Command, string Argument)? FindCommandSequence(string input)
@@ -295,10 +379,14 @@ public partial class MainWindow
             input = spoken;
         var commands = (settings.AppCommands ?? []).Where(item => item.Steps is { Length: > 0 }).ToArray();
         string? open = CommandText.GetExplicitOpenTarget(input);
-        var exact = commands.FirstOrDefault(item => NormalizeAppName(item.Name) == NormalizeAppName(input) ||
-            (open is not null && NormalizeAppName(item.Name) == NormalizeAppName(open)));
+        var exact = MatchSequenceNames(commands, input, open, approximate: false).FirstOrDefault();
         if (exact is not null)
             return (exact, "");
+        if (TryModeCommand(input, out var mode))
+        {
+            var configured = commands.FirstOrDefault(item => item.BuiltInCommand == CommandForMode(mode));
+            return configured is null ? null : (configured, "");
+        }
         var parsedMusic = MusicCommand.Parse(input);
         foreach (var item in commands.OrderByDescending(item => item.Name.Length))
         {
@@ -317,6 +405,7 @@ public partial class MainWindow
                 StepKind.StartReplay => "включи мгновенный повтор",
                 StepKind.StopReplay => "выключи мгновенный повтор",
                 StepKind.SaveReplay => "сохрани повтор",
+                StepKind.ShowLastReplay => "покажи последний повтор",
                 _ => null
             };
             var configured = commands.FirstOrDefault(item => item.BuiltInCommand == canonical);
@@ -348,7 +437,8 @@ public partial class MainWindow
 
     private bool IsRecognizedMediaOrSequence(string input) =>
         FindCommandSequence(input) is not null || MusicCommand.Parse(input) is not null || TryVideoQuery(input, out _) ||
-        TryMusicSearchQuery(input, out _) || TryRecordingCommand(input, out _, out _) || IsHideOverlayCommand(input);
+        TryMusicSearchQuery(input, out _) || TryRecordingCommand(input, out _, out _) || IsHideOverlayCommand(input) ||
+        TryModeCommand(input, out _) || ReminderCommand.TryParse(input, out _);
 
     private static bool IsHideOverlayCommand(string input)
     {
@@ -362,6 +452,10 @@ public partial class MainWindow
         string prefix = NormalizeAppName(input);
         if (prefix.Length == 0)
             return [];
+        if (TryRecordingCommand(input, out var replayAction, out _) && replayAction == StepKind.ShowLastReplay)
+            return [new("Показать последний повтор", input, true)];
+        if (ReminderCommand.TryParse(input, out var reminder) && reminder is not null)
+            return [new("Поставить напоминание", input, true)];
         if (TryVideoQuery(input, out string query) && query.Length > 0)
             return [new($"Искать видео «{query}»", input, true)];
         if (TryMusicSearchQuery(input, out string musicSearch) && musicSearch.Length > 0)
@@ -398,6 +492,7 @@ public partial class MainWindow
             "останови запись" or "остановить запись" or "выключи запись" or "стоп запись" => StepKind.StopRecording,
             "включи мгновенный повтор" or "включи повтор" => StepKind.StartReplay,
             "выключи мгновенный повтор" or "выключи повтор" => StepKind.StopReplay,
+            "покажи последний повтор" or "открой последний повтор" or "покажи последний сохраненный повтор" or "последний повтор" => StepKind.ShowLastReplay,
             _ => default
         };
         return kind != default;
@@ -496,13 +591,25 @@ public partial class MainWindow
     {
         switch (kind)
         {
+            case StepKind.ScheduleReminder:
+                return ScheduleReminderCommand(argument);
+            case StepKind.SetNotifications:
+                if (!TryReadNotifications(argument, out bool? enabled))
+                    return "Укажи «Включить» или «Выключить» либо оставь поле пустым.";
+                notifications.SetEnabled(enabled ?? !notifications.Enabled);
+                return null;
+            case StepKind.SetAvatarColor: return SetAvatarOutline(argument);
             case StepKind.StartRecording: return SetRecording(true);
             case StepKind.StopRecording: return SetRecording(false);
             case StepKind.ToggleRecording: return SetRecording(recording is null);
             case StepKind.StartReplay: return SetReplay(true);
             case StepKind.StopReplay: return SetReplay(false);
             case StepKind.ToggleReplay: return SetReplay(replayCapture is null);
+            case StepKind.ShowLastReplay: return OpenLastReplay();
             case StepKind.SaveReplay: return await SaveReplayAsync(argument);
+            case StepKind.SwitchMode:
+                return TryModeCommand(argument, out var mode) ? await SwitchModeAsync(mode, query) :
+                    "Укажи режим «Игра», «Работа», «Отдых» или «Обычный».";
             case StepKind.Wait:
                 if (!TrySeconds(argument, out double seconds))
                     return "Недопустимое время ожидания.";
@@ -529,6 +636,8 @@ public partial class MainWindow
                 return await ExecuteCommandAsync($"открой {argument}", _ => { }, allowSequences: false);
             case StepKind.StartGame:
                 return await LaunchGameAsync(argument);
+            case StepKind.PickSteamGame:
+                return await PickSteamGameAsync();
             case StepKind.Close:
                 return await CloseRunningAppAsync(argument);
             case StepKind.Tab:
@@ -543,10 +652,10 @@ public partial class MainWindow
                 return await CloseRunningAppAsync(Path.GetFileNameWithoutExtension(argument), argument);
             case StepKind.Volume:
                 return MusicPlayer.Run(MusicAction.Volume, argument.ToLowerInvariant());
-            case StepKind.Music:
             case StepKind.PlayTrack:
-                var action = kind == StepKind.PlayTrack ? MusicAction.Track
-                    : argument.Length == 0 ? MusicAction.Play : MusicAction.Category;
+                return await PlayRequestedTrackAsync(argument, showPlayer);
+            case StepKind.Music:
+                var action = argument.Length == 0 ? MusicAction.Play : MusicAction.Category;
                 var playbackError = MusicPlayer.Run(action, argument);
                 if (playbackError is null && showPlayer)
                     ShowMusicPlayer();

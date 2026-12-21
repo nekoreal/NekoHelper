@@ -19,7 +19,9 @@ internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, doubl
     string[]? RecordingAudioInputs = null, string[]? RecordingApplications = null, bool RecordingAllApplications = false,
     int ReplayMinutes = 2, Shortcut? RecordShortcut = null, Shortcut? ReplayToggleShortcut = null,
     Shortcut? ReplaySaveShortcut = null, int RecordingMicrophoneLevel = 100, int RecordingAppLevel = 100,
-    Dictionary<string, int>? RecordingAppLevels = null)
+    Dictionary<string, int>? RecordingAppLevels = null, string[]? ListeningPhrases = null,
+    Dictionary<NikaMode, ModePreset>? ModePresets = null, ApplicationEventRule[]? ApplicationEvents = null, string? LastRenamedReplay = null,
+    Dictionary<string, string>? SteamGameAliases = null)
 {
     private static readonly string SettingsFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "overlay.json");
@@ -64,6 +66,7 @@ internal enum StepKind
     Open, Close, Tab, OpenExe, CloseExe, Volume, Music, Speak, Video, BuiltIn,
     PauseMusic, StopMusic, NextTrack, PreviousTrack, MusicLouder, MusicQuieter, ShowMusic,
     SelectTab, CloseTab, OpenInBrowser, SearchWeb, ShowOverlay, HideOverlay, Wait, Call, StartGame, SearchMusic, PlayTrack,
-    StartRecording, StopRecording, ToggleRecording, StartReplay, StopReplay, ToggleReplay, SaveReplay, ShowNotification
+    StartRecording, StopRecording, ToggleRecording, StartReplay, StopReplay, ToggleReplay, SaveReplay, ShowNotification,
+    SwitchMode, PickSteamGame, SetAvatarColor, SetNotifications, ScheduleReminder, ShowLastReplay
 }
 internal sealed record CommandStep(StepKind Kind, string Argument, bool ShowPlayer = false, NoticeOptions? Notification = null);

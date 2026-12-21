@@ -27,24 +27,45 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
     private Window? window;
     private bool disposed;
 
-    public void Show(string text, NoticeOptions options) =>
-        Add(text, null, options.Color, Math.Clamp(options.Seconds, 1, 120), options.OpacityPercent, downloading: false);
+    public bool Enabled { get; private set; } = true;
 
-    public Notice BeginDownload(string track) =>
-        Add("Скачиваю музыку", track, NoticeColor.Neutral, null, null, downloading: true);
-
-    public void Report(Notice notice, double value)
+    public void SetEnabled(bool enabled)
     {
-        if (notice.Dismissed || notice.Seconds is not null)
+        Enabled = enabled;
+        if (!enabled)
+        {
+            ClearNotices();
+            window?.Hide();
+        }
+    }
+
+    public void Show(string text, NoticeOptions options)
+    {
+        if (Enabled && !disposed)
+            Add(text, null, options.Color, Math.Clamp(options.Seconds, 1, 120), options.OpacityPercent, downloading: false);
+    }
+
+    public void ShowReminder(string text, Action snooze)
+    {
+        if (Enabled && !disposed)
+            Add("Напоминание", text, NoticeColor.Blue, 25, null, downloading: false, snooze: snooze);
+    }
+
+    public Notice? BeginDownload(string track) => Enabled && !disposed
+        ? Add("Скачиваю музыку", track, NoticeColor.Neutral, null, null, downloading: true) : null;
+
+    public void Report(Notice? notice, double value)
+    {
+        if (notice is null || notice.Dismissed || notice.Seconds is not null)
             return;
         notice.Progress.IsIndeterminate = false;
         notice.Progress.Value = Math.Clamp(value, 0, 100);
         notice.Heading.Text = $"Скачиваю музыку · {notice.Progress.Value:0}%";
     }
 
-    public void Finish(Notice notice, bool succeeded)
+    public void Finish(Notice? notice, bool succeeded)
     {
-        if (notice.Dismissed)
+        if (notice is null || notice.Dismissed)
             return;
         notice.Heading.Text = succeeded ? "Трек скачан" : "Не удалось скачать трек";
         notice.Progress.Visibility = Visibility.Collapsed;
@@ -54,7 +75,7 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
             StartTimer(notice);
     }
 
-    private Notice Add(string text, string? detail, NoticeColor color, int? seconds, int? opacityPercent, bool downloading)
+    private Notice Add(string text, string? detail, NoticeColor color, int? seconds, int? opacityPercent, bool downloading, Action? snooze = null)
     {
         var close = new Button
         {
@@ -82,7 +103,8 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
             content.Children.Add(new TextBlock
             {
                 Text = detail, Foreground = Brushes.LightGray, TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 3, 0, 0)
+                TextWrapping = snooze is null ? TextWrapping.NoWrap : TextWrapping.Wrap,
+                MaxHeight = 110, Margin = new Thickness(0, 3, 0, 0)
             });
         content.Children.Add(progress);
         var layout = new DockPanel();
@@ -101,6 +123,19 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
         var notice = new Notice(card, heading, progress) { Seconds = seconds };
         card.Tag = notice;
         close.Click += (_, _) => Dismiss(notice);
+        if (snooze is not null)
+        {
+            var button = new Button { Content = "Отложить на 5 минут", HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 8, 0, 0) };
+            button.Click += (_, _) =>
+            {
+                if (notice.Dismissed)
+                    return;
+                Dismiss(notice);
+                snooze();
+            };
+            content.Children.Add(button);
+        }
         card.MouseEnter += (_, _) =>
         {
             close.Visibility = Visibility.Visible;
@@ -193,6 +228,12 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
         if (disposed)
             return;
         disposed = true;
+        ClearNotices();
+        window?.Close();
+    }
+
+    private void ClearNotices()
+    {
         foreach (var child in cards.Children.OfType<Border>())
         {
             if (child.Tag is Notice notice)
@@ -204,6 +245,6 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
         foreach (var notice in pending)
             notice.Dismissed = true;
         pending.Clear();
-        window?.Close();
+        cards.Children.Clear();
     }
 }

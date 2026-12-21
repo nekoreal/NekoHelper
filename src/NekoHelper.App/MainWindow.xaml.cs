@@ -30,14 +30,17 @@ public partial class MainWindow : Window
     private int activeOperations;
     private readonly ActivationChime chime = new();
     private readonly NikaVoice nikaVoice = new();
+    private int listeningPhraseUpdate;
     private readonly AdminSession adminSession = new();
     private bool avatarListening;
     private AvatarWindow? avatar;
+    private System.Windows.Media.Color? avatarOutline;
     private bool avatarSuppressed;
     private TrayMenu? tray;
     private VoiceInput? voice;
     private WhisperCommandRecognizer? commandRecognizer;
     private CancellationTokenSource? commandRecognition;
+    private CancellationTokenSource? commandQueue;
     private int voiceGeneration;
     private bool updatingMicrophones;
     private bool wakeUtterance;
@@ -65,6 +68,9 @@ public partial class MainWindow : Window
         InitializeRecording();
         InitializeReplay();
         InitializeCommandSteps();
+        InitializeModes();
+        InitializeApplicationEvents();
+        InitializeReminders();
         settings = settings with { AppCommands = settings.AppCommands?.Select(command =>
         {
             string? updated = command.BuiltInCommand switch
@@ -109,6 +115,8 @@ public partial class MainWindow : Window
         MusicPlayer.OpenSearchSiteAsync = OpenMusicSearchSiteAsync;
         MusicPlayer.VolumeChanged += volume =>
         {
+            if (originalModeState is not null || switchingMode)
+                return;
             settings = settings with { MusicVolume = volume };
             musicSaveTimer.Stop();
             musicSaveTimer.Start();
@@ -126,16 +134,22 @@ public partial class MainWindow : Window
         ChimeVolume.Value = settings.ChimeVolume is >= 0 and <= 1 ? settings.ChimeVolume : 0.25;
         NikaVoiceEnabled.IsChecked = settings.NikaVoiceEnabled;
         NikaVoiceVolume.Value = settings.NikaVoiceVolume is >= 0 and <= 1 ? settings.NikaVoiceVolume : 0.35;
-        PreviewNikaVoiceButton.IsEnabled = nikaVoice.Available;
+        NikaListeningPhrases.Text = string.Join(Environment.NewLine, CurrentListeningPhrases);
+        PreviewNikaVoiceButton.IsEnabled = nikaVoice.ListeningAvailable || nikaVoice.Available;
+        if (!PreviewNikaVoiceButton.IsEnabled)
+            PreviewNikaVoiceButton.ToolTip = "Файлы офлайн-голоса Xenia не найдены.";
         Loaded += (_, _) =>
         {
             if (tray is null)
             {
+                RefreshApplicationEventMonitoring();
                 tray = new TrayMenu(ShowOverlay, () => ShowRequest(), ToggleAvatar, Close);
                 RefreshAppCommands();
                 LoadMusicFolder(settings.MusicFolder, save: false);
                 LoadMicrophones();
                 VoiceEnabled.IsChecked = settings.VoiceEnabled;
+                if (NikaVoiceEnabled.IsChecked == true)
+                    _ = PrepareListeningPhrasesAsync();
                 _ = adminSession.StartAsync();
             }
             RefreshAvatarVisibility();
@@ -190,10 +204,12 @@ public partial class MainWindow : Window
 
     private void HideAllOverlayWindows()
     {
+        clarificationWindow?.Close();
         avatarSuppressed = true;
         avatar?.Hide();
         request?.Close();
         answerWindow?.Close();
+        replayPreview?.Close();
         MusicPlayer.HideSearch();
         Hide();
     }
@@ -293,7 +309,7 @@ public partial class MainWindow : Window
     private IEnumerable<AppCommand> VisibleAppCommands()
     {
         var saved = settings.AppCommands ?? [];
-        foreach (string command in CommandText.BuiltInExamples.Concat(MusicAndVideoCommands).Distinct())
+        foreach (string command in CommandText.BuiltInExamples.Concat(MusicAndVideoCommands).Concat(ModeCommands).Distinct())
             yield return saved.FirstOrDefault(item => item.BuiltInCommand == command) ?? new(command, "", command);
         foreach (var command in saved.Where(item => item.BuiltInCommand is null))
             yield return command;
@@ -328,7 +344,12 @@ public partial class MainWindow : Window
             SaveSettings();
     }
 
-    private void ChangeNikaVoice(object sender, RoutedEventArgs e) => SaveNikaVoiceSettings();
+    private void ChangeNikaVoice(object sender, RoutedEventArgs e)
+    {
+        SaveNikaVoiceSettings();
+        if (IsLoaded && NikaVoiceEnabled.IsChecked == true)
+            _ = PrepareListeningPhrasesAsync();
+    }
 
     private void ChangeNikaVoiceVolume(object sender, RoutedPropertyChangedEventArgs<double> e) => SaveNikaVoiceSettings();
 
@@ -340,10 +361,40 @@ public partial class MainWindow : Window
         SaveSettings();
     }
 
+    private string[] CurrentListeningPhrases => settings.ListeningPhrases is { Length: > 0 } phrases
+        ? phrases : NikaVoice.DefaultListeningPhrases;
+
+    private async void SaveListeningPhrases(object sender, RoutedEventArgs e)
+    {
+        var phrases = NikaListeningPhrases.Text
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (phrases.Length > 8 || phrases.Any(phrase => phrase.Length > 100))
+        {
+            NikaListeningStatus.Text = "Можно сохранить до 8 фраз, по 100 символов каждая.";
+            return;
+        }
+        settings = settings with { ListeningPhrases = phrases.Length == 0 ? null : phrases };
+        NikaListeningPhrases.Text = string.Join(Environment.NewLine, CurrentListeningPhrases);
+        SaveSettings();
+        await PrepareListeningPhrasesAsync();
+    }
+
+    private async Task PrepareListeningPhrasesAsync()
+    {
+        int update = ++listeningPhraseUpdate;
+        string[] phrases = CurrentListeningPhrases;
+        NikaListeningStatus.Text = "Готовлю фразы…";
+        int ready = await nikaVoice.PrepareListeningAsync(phrases);
+        if (update == listeningPhraseUpdate)
+            NikaListeningStatus.Text = ready == phrases.Length ? "Фразы готовы." :
+                ready == 0 ? "Фразы недоступны. Проверь файлы голоса Xenia." : $"Готово фраз: {ready} из {phrases.Length}.";
+    }
+
     private void PreviewNikaVoice(object sender, RoutedEventArgs e) => PlayNikaListening();
 
-    private void PlayNikaListening() =>
-        nikaVoice.PlayListening(NikaVoiceVolume.Value, duration => voice?.IgnorePlayback(duration));
+    private bool PlayNikaListening() => nikaVoice.PlayListening(CurrentListeningPhrases,
+        NikaVoiceVolume.Value, duration => voice?.IgnorePlayback(duration));
 
     private void PreviewChime(object sender, RoutedEventArgs e)
     {
@@ -355,16 +406,24 @@ public partial class MainWindow : Window
     {
         if (!IsLoaded)
             return;
-        settings = settings with { ShowAvatar = AvatarVisibility.IsChecked == true };
+        if (originalModeState is null && !switchingMode)
+        {
+            settings = settings with { ShowAvatar = AvatarVisibility.IsChecked == true };
+            SaveSettings();
+        }
         RefreshAvatarVisibility();
-        SaveSettings();
     }
 
     private void RefreshAvatarVisibility()
     {
-        if (settings.ShowAvatar && !avatarSuppressed)
+        if (AvatarVisibility.IsChecked == true && !avatarSuppressed)
         {
-            avatar ??= new AvatarWindow();
+            if (avatar is null)
+            {
+                avatar = new AvatarWindow();
+                avatar.SetOutline(avatarOutline);
+            }
+            UpdateAvatarCaptureIndicators();
             avatar.SetAppearance(AvatarOpacity.Value, AvatarSize.Value);
             avatar.SetListening(avatarListening);
             avatar.SetBusy(activeOperations > 0);
@@ -373,6 +432,24 @@ public partial class MainWindow : Window
         }
         else
             avatar?.Hide();
+    }
+
+    private void UpdateAvatarCaptureIndicators() =>
+        avatar?.SetCaptureIndicators(recording is not null && recordingStop is null,
+            replayCapture is not null && replayStop is null);
+
+    private string? SetAvatarOutline(string argument)
+    {
+        if (!TryReadAvatarColor(argument, out var color))
+            return "Выбери цвет обводки или введи код #RRGGBB.";
+        ApplyAvatarOutline(color);
+        return null;
+    }
+
+    private void ApplyAvatarOutline(System.Windows.Media.Color? color)
+    {
+        avatarOutline = color;
+        avatar?.SetOutline(color);
     }
 
     private void DragOverlay(object sender, MouseButtonEventArgs e)
@@ -407,7 +484,8 @@ public partial class MainWindow : Window
     {
         string path = folder ?? MusicWidget.DefaultFolder;
         MusicFolderPath.Text = settings.MusicFolder ?? MusicWidget.DefaultFolder;
-        if (MusicPlayer.LoadFolder(path, settings.MusicVolume) is { } error)
+        double volume = originalModeState is null ? settings.MusicVolume : MusicPlayer.LibraryVolume.Value;
+        if (MusicPlayer.LoadFolder(path, volume) is { } error)
         {
             MusicFolderStatus.Text = error;
             return;
@@ -572,16 +650,20 @@ public partial class MainWindow : Window
 
     private void OpenRequest(object sender, RoutedEventArgs e) => ShowRequest();
 
-    private void ShowRequest(bool focus = true)
+    private void ShowRequest(bool focus = true, bool greet = true)
     {
         if (request is null)
         {
             request = new RequestWindow(RunCommandAsync, SuggestConfiguredCommands);
             request.ShowActivated = focus;
+            request.Dismissed += CancelCommandQueue;
             request.Closed += (_, _) => { request = null; StopListening(); };
+            bool greeted = greet && NikaVoiceEnabled.IsChecked == true && PlayNikaListening();
+            if (greeted)
+                wakeUtterance = false;
             request.Show();
             SetAvatarListening(true);
-            if (ChimeEnabled.IsChecked == true)
+            if (!greeted && ChimeEnabled.IsChecked == true)
                 chime.Play(ChimeVolume.Value);
         }
         if (focus)
@@ -697,7 +779,7 @@ public partial class MainWindow : Window
             input.Transcript += (text, final, alternatives, audio) => Dispatcher.InvokeAsync(() =>
             {
                 if (generation == voiceGeneration)
-                    HandleTranscript(final ? PreferKnownCommand(text, alternatives) : text, final, audio);
+                    HandleTranscript(final && clarificationWindow is null ? PreferKnownCommand(text, alternatives) : text, final, audio, alternatives);
             });
             input.Failed += error => Dispatcher.InvokeAsync(() => ReportVoiceError(generation, error));
             input.Start();
@@ -717,6 +799,8 @@ public partial class MainWindow : Window
 
     private string PreferKnownCommand(string first, IReadOnlyList<string> alternatives)
     {
+        if (request is null)
+            first = CommandText.PreferWakeTranscript(first, alternatives);
         var primary = CommandText.Parse(first);
         if (IsRecognizedMediaOrSequence(first) || IsKnownLaunch(primary))
             return first;
@@ -733,7 +817,7 @@ public partial class MainWindow : Window
     }
 
     private bool IsKnownLaunch(CommandText command) => IsBuiltInLaunch(command) ||
-        (command.Kind == CommandKind.Open && MatchAppCommands(command.Argument, allowApproximate: true).Count == 1);
+        (command.Kind == CommandKind.Open && MatchAppCommands(command.Argument, allowApproximate: true).Count > 0);
 
     private static bool IsBuiltInLaunch(CommandText command) => command switch
     {
@@ -750,21 +834,34 @@ public partial class MainWindow : Window
         VoiceStatus.Text = $"Не удалось включить распознавание: {error.Message}";
     }
 
-    private async void HandleTranscript(string text, bool final, byte[]? audio)
+    private async void HandleTranscript(string text, bool final, byte[]? audio, IReadOnlyList<string> alternatives)
     {
+        text = CommandText.CleanTranscript(text);
+        if (final && commandQueue is not null && SpokenCommandQueue.IsCancellation(text))
+        {
+            CancelCommandQueue();
+            return;
+        }
+        if (clarificationWindow is { } choice)
+        {
+            if (final)
+                choice.AcceptVoice(text);
+            return;
+        }
         if (answerWindow is { } answer &&
-            NormalizeAppName(text) is "стоп" or "стой" or "никастоп" or "никастой")
+            NormalizeAppName(CommandText.TryStripWake(text, out string stop) ? stop : text)
+                is "стоп" or "стой" or "никастоп" or "никастой")
         {
             answer.Close();
             return;
         }
-        if (commandRecognition is not null)
+        if (commandRecognition is not null || commandQueue is not null)
             return;
         bool wake = CommandText.TryStripWake(text, out string remainder);
         if (wake)
         {
             wakeUtterance = true;
-            ShowRequest(focus: false);
+            ShowRequest(focus: false, greet: remainder.Length == 0);
             text = remainder;
         }
         if (voiceDeadline <= Environment.TickCount64 || request is null)
@@ -780,12 +877,11 @@ public partial class MainWindow : Window
             {
                 wakeUtterance = false;
                 ArmListening();
-                if (wake && NikaVoiceEnabled.IsChecked == true)
-                    PlayNikaListening();
             }
             return;
         }
         RequestWindow target = request;
+        string voskText = text;
         bool verifyWake = wakeUtterance && !wake;
         StopListening();
         if (audio is not null && commandRecognizer is { } whisper)
@@ -797,6 +893,7 @@ public partial class MainWindow : Window
             try
             {
                 string refined = await Task.Run(() => whisper.RecognizeAsync(audio, recognition.Token));
+                refined = CommandText.CleanTranscript(refined);
                 bool confirmedWake = CommandText.TryStripWake(refined, out string command);
                 if (confirmedWake)
                     refined = command;
@@ -863,7 +960,24 @@ public partial class MainWindow : Window
             ArmListening();
             return;
         }
-        await target.SubmitTranscriptAsync(text);
+        if (SpokenCommandQueue.Split(text).Length == 1 &&
+            CommandText.Parse(text) is { Kind: CommandKind.StartGame, Argument.Length: > 0 })
+        {
+            try
+            {
+                var installed = await Task.Run(SteamGames.ListInstalled);
+                var originalSequence = FindCommandSequence(text)?.Command;
+                var candidates = alternatives.Prepend(voskText).Select(CommandText.CleanTranscript)
+                    .Where(candidate => FindCommandSequence(candidate)?.Command == originalSequence);
+                text = SteamGames.PreferInstalledTranscript(installed, text, candidates, settings.SteamGameAliases);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                Debug.WriteLine(error.Message);
+            }
+        }
+        if (request == target)
+            await target.SubmitTranscriptAsync(text);
     }
 
     private void ShowMusicPlayer()
@@ -876,15 +990,50 @@ public partial class MainWindow : Window
 
     private async Task<string?> RunCommandAsync(string command)
     {
+        if (commandQueue is not null)
+        {
+            if (!SpokenCommandQueue.IsCancellation(command))
+                return "Очередь уже выполняется.";
+            CancelCommandQueue();
+            return null;
+        }
+
         BeginActivity();
         try
         {
-            return await ExecuteCommandAsync(command, _ => { });
+            var commands = SpokenCommandQueue.Split(command);
+            if (commands.Length == 1)
+                return await ExecuteCommandAsync(command, _ => { });
+
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(scenarioLifetime.Token);
+            var source = request;
+            commandQueue = cancellation;
+            try
+            {
+                return await SpokenCommandQueue.RunAsync(commands,
+                    item => ExecuteCommandAsync(item, _ => { }, waitForAnswer: true),
+                    index => source?.ShowVoiceStatus($"Выполняю команду {index} из {commands.Length}…"),
+                    cancellation.Token);
+            }
+            finally
+            {
+                commandQueue = null;
+            }
         }
         finally
         {
             EndActivity();
         }
+    }
+
+    private void CancelCommandQueue()
+    {
+        if (commandQueue is not { IsCancellationRequested: false } queue)
+            return;
+        queue.Cancel();
+        clarificationWindow?.Close();
+        steamGamePicker?.Close();
+        answerWindow?.Close();
     }
 
     private void BeginActivity()
@@ -899,14 +1048,39 @@ public partial class MainWindow : Window
             avatar?.SetBusy(false);
     }
 
-    private async Task<string?> ExecuteCommandAsync(string command, Action<AppCommand?> onMatched, bool allowSequences = true)
+    private async Task<string?> ExecuteCommandAsync(string command, Action<AppCommand?> onMatched, bool allowSequences = true,
+        bool waitForAnswer = false)
     {
         if (CommandText.TryStripWake(command, out string spoken))
             command = spoken;
-        if (allowSequences && FindCommandSequence(command) is { } sequence)
+        if (allowSequences)
         {
-            onMatched(sequence.Command);
-            return await RunCommandStepsAsync(sequence.Command.Steps!, sequence.Argument);
+            var commands = (settings.AppCommands ?? []).Where(item => item.Steps is { Length: > 0 }).ToArray();
+            string? open = CommandText.GetExplicitOpenTarget(command);
+            var exact = MatchSequenceNames(commands, command, open, approximate: false);
+            if (exact.Count > 1)
+                return await RunChosenSequenceAsync(exact, onMatched);
+            if (FindCommandSequence(command) is { } sequence)
+            {
+                onMatched(sequence.Command);
+                return await RunCommandStepsAsync(sequence.Command.Steps!, sequence.Argument);
+            }
+            if (open is not null)
+            {
+                var similar = MatchSequenceNames(commands.Where(item => item.BuiltInCommand is null), command, open, approximate: true);
+                if (similar.Count > 1)
+                    return await RunChosenSequenceAsync(similar, onMatched);
+            }
+        }
+        if (ReminderCommand.TryParse(command, out _))
+        {
+            onMatched(null);
+            return ScheduleReminderCommand(command);
+        }
+        if (TryModeCommand(command, out var mode))
+        {
+            onMatched(null);
+            return await SwitchModeAsync(mode);
         }
         command = ResolveMediaAlias(command, out AppCommand? mediaCommand);
         if (TryRecordingCommand(command, out var recordingAction, out string recordingArgument))
@@ -936,23 +1110,26 @@ public partial class MainWindow : Window
             onMatched(mediaCommand);
             if (music.Action == MusicAction.Show)
                 ShowMusicPlayer();
-            return MusicPlayer.Run(music.Action, music.Argument);
+            return music.Action == MusicAction.Track
+                ? await PlayRequestedTrackAsync(music.Argument, showPlayer: false)
+                : MusicPlayer.Run(music.Action, music.Argument);
         }
         var overrides = (settings.AppCommands ?? []).Where(item => item.BuiltInCommand is not null).ToArray();
         string? openTarget = CommandText.GetExplicitOpenTarget(command);
         var renamed = AppCommandNames.Match(overrides, command, allowApproximate: false);
         if (renamed.Count == 0 && openTarget is not null)
             renamed = AppCommandNames.Match(overrides, openTarget, allowApproximate: true);
-        if (renamed.Count > 1)
-            return $"Уточни название: {string.Join(", ", renamed.Select(item => item.Name))}.";
-        if (renamed.Count == 1)
+        if (renamed.Count > 0)
         {
-            if (renamed[0].ExePath.Length > 0)
+            var chosen = await ChooseCommandAsync(renamed);
+            if (chosen is null)
+                return null;
+            if (chosen.ExePath.Length > 0)
             {
-                onMatched(renamed[0]);
-                return await LaunchCustomAppAsync(renamed[0]);
+                onMatched(chosen);
+                return await LaunchCustomAppAsync(chosen);
             }
-            command = renamed[0].BuiltInCommand!;
+            command = chosen.BuiltInCommand!;
         }
         var parsed = CommandText.Parse(command);
         string target = parsed.Argument;
@@ -962,13 +1139,14 @@ public partial class MainWindow : Window
             var custom = MatchAppCommands(spokenName, allowApproximate: !IsBuiltInLaunch(parsed));
             if (custom.Count == 0 && parsed.Kind == CommandKind.Open && spokenName != target)
                 custom = MatchAppCommands(target, allowApproximate: false);
-            if (custom.Count == 1)
+            if (custom.Count > 0)
             {
-                onMatched(custom[0]);
-                return await LaunchCustomAppAsync(custom[0]);
+                var chosen = await ChooseCommandAsync(custom);
+                if (chosen is null)
+                    return null;
+                onMatched(chosen);
+                return await LaunchCustomAppAsync(chosen);
             }
-            if (custom.Count > 1)
-                return $"Уточни название: {string.Join(", ", custom.Select(item => item.Name))}.";
         }
         var configured = overrides.FirstOrDefault(item => CommandText.Parse(item.BuiltInCommand!) == parsed) ??
             overrides.FirstOrDefault(item => CommandText.Parse(item.BuiltInCommand!) == new CommandText(parsed.Kind, ""));
@@ -1020,7 +1198,16 @@ public partial class MainWindow : Window
 
         if (parsed.Kind == CommandKind.Question)
         {
-            _ = ShowGoogleAnswerAsync(destination, target);
+            if (allowSequences)
+            {
+                var similar = AppCommandNames.Match((settings.AppCommands ?? []).Where(item =>
+                    item.BuiltInCommand is null && item.Steps is { Length: > 0 }), command, allowApproximate: true);
+                if (similar.Count > 1)
+                    return await RunChosenSequenceAsync(similar, onMatched);
+            }
+            var answer = ShowGoogleAnswerAsync(destination, target);
+            if (waitForAnswer)
+                await answer;
             return null;
         }
         Show();
@@ -1043,7 +1230,7 @@ public partial class MainWindow : Window
         card.Closed += (_, _) =>
         {
             cancellation.Cancel();
-            nikaVoice.Dispose();
+            nikaVoice.Stop();
             if (answerWindow == card)
                 answerWindow = null;
         };
@@ -1133,19 +1320,64 @@ public partial class MainWindow : Window
         }
     }
 
+    private SteamGamePicker? steamGamePicker;
+
+    private async Task<string?> PickSteamGameAsync(IReadOnlyList<SteamGames.InstalledGame>? installed = null,
+        string? heard = null, IReadOnlyList<SteamGames.InstalledGame>? suggestions = null)
+    {
+        if (steamGamePicker is { } existing)
+        {
+            existing.Activate();
+            return "Окно выбора игры уже открыто.";
+        }
+
+        var picker = new SteamGamePicker(installed, heard, suggestions);
+        var selection = new TaskCompletionSource<SteamGames.InstalledGame?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        picker.Closed += (_, _) =>
+        {
+            steamGamePicker = null;
+            selection.TrySetResult(picker.SelectedGame);
+        };
+        picker.SetBinding(OpacityProperty, new System.Windows.Data.Binding(nameof(OverlayOpacity.Value))
+        {
+            Source = OverlayOpacity
+        });
+
+        steamGamePicker = picker;
+        picker.Show();
+        if (await selection.Task is not { } game || scenarioLifetime.IsCancellationRequested)
+            return null;
+        string? error = await OpenInstalledGameAsync(game);
+        if (error is null && heard is not null && AppCommandNames.Normalize(heard) is { Length: > 0 } key &&
+            key != AppCommandNames.Normalize(game.Name))
+        {
+            var aliases = new Dictionary<string, string>(settings.SteamGameAliases ?? new());
+            aliases[key] = game.Id;
+            settings = settings with { SteamGameAliases = aliases };
+            SaveSettings();
+        }
+        return error;
+    }
+
     private async Task<string?> LaunchGameAsync(string game)
     {
-            if (game.Length == 0)
-                return "Назови игру, которую нужно запустить.";
-            if (await TryBringRunningAppToFrontAsync(game == "Counter-Strike 2" ? "cs2" : game))
-                return null;
-            var matches = await Task.Run(() => SteamGames.FindInstalled(game));
-            return matches.Count switch
-            {
-                1 => await StartSteamAsync(matches[0]),
-                0 => $"В установленных играх Steam не найдено «{game}». Проверь название в библиотеке.",
-                _ => $"В Steam найдено несколько игр с названием «{game}»."
-            };
+        game = game.Trim();
+        if (game.Length == 0)
+            return await PickSteamGameAsync();
+        var installed = await Task.Run(SteamGames.ListInstalled);
+        var (automatic, suggestions) = SteamGames.ResolveInstalled(installed, game, settings.SteamGameAliases);
+        if (automatic is not null)
+            return await OpenInstalledGameAsync(automatic);
+        if (suggestions.Length == 0 &&
+            await TryBringRunningAppToFrontAsync(game == "Counter-Strike 2" ? "cs2" : game))
+            return null;
+        return await PickSteamGameAsync(installed, game, suggestions);
+    }
+
+    private async Task<string?> OpenInstalledGameAsync(SteamGames.InstalledGame game)
+    {
+        string process = game.Id == "730" ? "cs2" : game.Name;
+        return await TryBringRunningAppToFrontAsync(process) ? null : await StartSteamAsync(game.Id);
     }
 
     private async Task<string?> StartSteamAsync(string? gameId = null)
@@ -1292,10 +1524,11 @@ public partial class MainWindow : Window
         var configured = explicitPath is null
             ? AppCommandNames.Match((settings.AppCommands ?? []).Where(item => item.ExePath.Length > 0), target, allowApproximate: true)
             : [];
-        if (configured.Count > 1)
-            return $"Уточни название: {string.Join(", ", configured.Select(item => item.Name))}.";
+        var chosen = await ChooseCommandAsync(configured);
+        if (configured.Count > 0 && chosen is null)
+            return null;
 
-        string? expectedPath = explicitPath ?? configured.FirstOrDefault()?.ExePath;
+        string? expectedPath = explicitPath ?? chosen?.ExePath;
         string expectedName = expectedPath is null
             ? CommandText.GetCloseProcessName(target)
             : Path.GetFileNameWithoutExtension(expectedPath);
@@ -1665,7 +1898,13 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        CancelCommandQueue();
+        clarificationWindow?.Close();
+        applicationEventTimer.Stop();
+        reminderTimer.Stop();
+        reminders.Clear();
         scenarioLifetime.Cancel();
+        steamGamePicker?.Close();
         notifications.Dispose();
         if (recording is { } session)
             (recordingStop ??= session.StopAsync()).GetAwaiter().GetResult();

@@ -156,7 +156,8 @@
           <ColumnDefinition Width="148" />
           <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
-        <StackPanel Margin="0,0,16,0">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,8,0">
+          <StackPanel Margin="0,0,8,0">
           <RadioButton x:Name="LookCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
                        Content="Внешний вид" IsChecked="True" />
           <RadioButton x:Name="KeysCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
@@ -169,9 +170,139 @@
                        Content="Музыка" />
           <RadioButton x:Name="RecordingCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
                        Content="Запись" Checked="RefreshRecordingSources" />
-        </StackPanel>
+          <RadioButton x:Name="ModesCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
+                       Content="Режимы" />
+          <RadioButton x:Name="ApplicationEventsCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
+                       Content="События" />
+          <RadioButton x:Name="RemindersCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
+                       Content="Напоминания" />
+          </StackPanel>
+        </ScrollViewer>
         <Border Grid.Column="1" BorderBrush="#484A52" BorderThickness="1,0,0,0" Padding="20,0,0,0">
           <Grid>
+            <DockPanel>
+              <DockPanel.Style>
+                <Style TargetType="DockPanel">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsChecked, ElementName=RemindersCategory}" Value="True">
+                      <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </DockPanel.Style>
+              <TextBlock DockPanel.Dock="Top" Text="Напоминания" FontSize="20" Margin="0,0,0,12" />
+              <Grid>
+                <TextBlock Text="Нет запланированных напоминаний." Foreground="#BCBEC5" TextWrapping="Wrap">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="Visibility" Value="Collapsed" />
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding HasItems, ElementName=PendingReminders}" Value="False">
+                          <Setter Property="Visibility" Value="Visible" />
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                  <ItemsControl x:Name="PendingReminders" IsVisibleChanged="ReminderListVisibilityChanged">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate>
+                        <Border Background="#393C45" CornerRadius="9" Padding="10,8" Margin="0,0,6,6">
+                          <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="Удалить" Tag="{Binding}" Click="DeleteReminder"
+                                    VerticalAlignment="Center" Margin="8,0,0,0" />
+                            <StackPanel>
+                              <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
+                              <WrapPanel Margin="0,4,0,0">
+                                <TextBlock Text="{Binding DueLabel}" Foreground="#C4C7D0" Margin="0,0,10,0" />
+                                <TextBlock Text="{Binding Remaining}" Foreground="#C4C7D0" />
+                              </WrapPanel>
+                            </StackPanel>
+                          </DockPanel>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </Grid>
+            </DockPanel>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ScrollViewer.Style>
+                <Style TargetType="ScrollViewer">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsChecked, ElementName=ApplicationEventsCategory}" Value="True">
+                      <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </ScrollViewer.Style>
+              <StackPanel>
+                <TextBlock Text="Действия по событиям" FontSize="20" Margin="0,0,0,8" />
+                <DockPanel Margin="0,0,0,8">
+                  <Button DockPanel.Dock="Right" Content="Новое правило" Click="NewApplicationEvent" Margin="8,0,0,0" />
+                  <ComboBox x:Name="ApplicationEventsList" DisplayMemberPath="Label" local:ComboSearch.Enabled="True"
+                            SelectionChanged="SelectApplicationEvent" AutomationProperties.Name="Правила событий" />
+                </DockPanel>
+                <Label Content="Имя процесса, например cs2.exe" Target="{Binding ElementName=EventProcessName}" Foreground="#E1E1E4" />
+                <TextBox x:Name="EventProcessName" MaxLength="260" />
+                <Label Content="Событие" Target="{Binding ElementName=ApplicationEventType}" Foreground="#E1E1E4" />
+                <ComboBox x:Name="ApplicationEventType" DisplayMemberPath="Label" SelectedValuePath="OnStart" />
+                <Label Content="Действия по порядку" Foreground="#E1E1E4" Margin="0,8,0,0" />
+                <StackPanel x:Name="EventSteps" />
+                <DockPanel Margin="0,4,0,0">
+                  <Button DockPanel.Dock="Right" Content="+ Добавить действие" Click="AddApplicationEventStep" Margin="8,0,0,0" />
+                  <ComboBox x:Name="EventStepType" local:ComboSearch.Enabled="True" DisplayMemberPath="Label"
+                            ItemContainerStyle="{StaticResource NikaActionComboRow}" AutomationProperties.Name="Действие события" />
+                </DockPanel>
+                <WrapPanel Margin="0,14,0,4">
+                  <Button Content="Сохранить правило" Click="SaveApplicationEvent" Margin="0,0,6,4" />
+                  <Button x:Name="RemoveApplicationEventButton" Content="Удалить правило" Click="RemoveApplicationEvent" Margin="0,0,6,4" />
+                </WrapPanel>
+                <TextBlock x:Name="ApplicationEventStatus" Foreground="#BCBEC5" TextWrapping="Wrap" />
+              </StackPanel>
+            </ScrollViewer>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ScrollViewer.Style>
+                <Style TargetType="ScrollViewer">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsChecked, ElementName=ModesCategory}" Value="True">
+                      <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </ScrollViewer.Style>
+              <StackPanel>
+                <TextBlock Text="Режимы" FontSize="20" Margin="0,0,0,8" />
+                <TextBlock x:Name="ActiveModeStatus" Foreground="#BCBEC5" Margin="0,0,0,10" />
+                <Label Content="Режим" Target="{Binding ElementName=ModePicker}" Foreground="#E1E1E4" />
+                <ComboBox x:Name="ModePicker" DisplayMemberPath="Label" SelectionChanged="SelectModePreset" />
+                <CheckBox x:Name="ModeAvatar" Content="Показывать аватар" Foreground="#E1E1E4" Margin="0,12,0,2" />
+                <Label Content="Громкость музыки" Target="{Binding ElementName=ModeMusicVolume}" Foreground="#E1E1E4" />
+                <DockPanel>
+                  <TextBlock DockPanel.Dock="Right" MinWidth="48" TextAlignment="Right" Foreground="#BEC2CB"
+                             Text="{Binding ElementName=ModeMusicVolume, Path=Value, StringFormat={}{0:0}%}" />
+                  <Slider x:Name="ModeMusicVolume" Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True" />
+                </DockPanel>
+                <Label Content="Мгновенный повтор" Target="{Binding ElementName=ModeReplayPicker}" Foreground="#E1E1E4" Margin="0,8,0,0" />
+                <ComboBox x:Name="ModeReplayPicker" DisplayMemberPath="Label" SelectedValuePath="Mode" />
+                <TextBlock Text="Действия при включении" FontSize="16" Margin="0,16,0,6" />
+                <StackPanel x:Name="ModeSteps" />
+                <DockPanel Margin="0,4,0,0">
+                  <Button DockPanel.Dock="Right" Content="+ Добавить действие" Click="AddModeStep" Margin="8,0,0,0" />
+                  <ComboBox x:Name="ModeStepType" local:ComboSearch.Enabled="True" ItemContainerStyle="{StaticResource NikaActionComboRow}" DisplayMemberPath="Label" />
+                </DockPanel>
+                <WrapPanel Margin="0,14,0,4">
+                  <Button Content="Сохранить настройки" Click="SaveModePreset" Margin="0,0,6,4" />
+                  <Button Content="Включить режим" Click="ApplySelectedMode" Margin="0,0,6,4" />
+                  <Button x:Name="RestoreModeButton" Content="Вернуть обычный режим" Click="RestoreMode" Margin="0,0,6,4" />
+                </WrapPanel>
+                <TextBlock x:Name="ModeStatus" Foreground="#BCBEC5" TextWrapping="Wrap" />
+              </StackPanel>
+            </ScrollViewer>
             <Grid>
               <Grid.Style>
                 <Style TargetType="Grid">
@@ -192,6 +323,8 @@
                 <WrapPanel>
                   <Button x:Name="StartRecordingButton" Content="Начать запись" Click="StartRecording" Margin="0,0,6,4" />
                   <Button x:Name="StopRecordingButton" Content="Остановить" Click="StopRecording" IsEnabled="False" Margin="0,0,6,4" />
+                  <Button Content="Последний повтор" Click="OpenLastReplayButton" Margin="0,0,6,4" />
+                  <Button Content="Управление повтором" Click="ManageLastReplayButton" Margin="0,0,6,4" />
                   <Button Content="Папка записей" Click="OpenRecordingsFolder" Margin="0,0,0,4" />
                 </WrapPanel>
                 <TextBlock x:Name="RecordingStatus" Foreground="#BCBEC5" TextWrapping="Wrap" />
@@ -334,13 +467,13 @@
               </ScrollViewer.Style>
               <StackPanel>
                 <TextBlock Text="Мои команды" FontSize="20" Margin="0,0,0,12" />
-                <ComboBox x:Name="AppCommandsList" DisplayMemberPath="Name" SelectionChanged="SelectAppCommand"
+                <ComboBox x:Name="AppCommandsList" local:ComboSearch.Enabled="True" DisplayMemberPath="Name" SelectionChanged="SelectAppCommand"
                           AutomationProperties.Name="Команда для настройки" />
                 <Label Content="_Название для команды" Target="{Binding ElementName=AppCommandName}" Foreground="#E1E1E4" />
                 <TextBox x:Name="AppCommandName" MaxLength="80" Padding="6" />
                 <Label Content="Действия по порядку" Foreground="#E1E1E4" />
                 <StackPanel x:Name="CommandSteps" />
-                <ComboBox x:Name="StepType" DisplayMemberPath="Label" AutomationProperties.Name="Новое действие" />
+                <ComboBox x:Name="StepType" local:ComboSearch.Enabled="True" ItemContainerStyle="{StaticResource NikaActionComboRow}" DisplayMemberPath="Label" AutomationProperties.Name="Новое действие" />
                 <Button Content="+ Добавить действие" Click="AddStep" Margin="0,6,0,8" HorizontalAlignment="Left" />
                 <TextBlock Text="Подстановка {запрос} передаёт слова после фразы команды." Foreground="#BCBEC5" TextWrapping="Wrap" />
                 <WrapPanel Margin="0,8,0,8">
@@ -390,6 +523,14 @@
                       Width="200" HorizontalAlignment="Left" Value="0.35" ValueChanged="ChangeNikaVoiceVolume" />
               <Button x:Name="PreviewNikaVoiceButton" Content="Послушать голос Xenia" HorizontalAlignment="Left"
                       Click="PreviewNikaVoice" Margin="0,8,0,4" />
+              <Label Content="Фразы при открытии запроса" Target="{Binding ElementName=NikaListeningPhrases}"
+                     Foreground="#E1E1E4" Margin="0,8,0,0" />
+              <TextBlock Text="По одной фразе на строку, до 8 вариантов. Лучше короткие реплики."
+                         Foreground="#BCBEC5" TextWrapping="Wrap" Margin="0,0,0,5" />
+              <TextBox x:Name="NikaListeningPhrases" AcceptsReturn="True" TextWrapping="Wrap"
+                       MinHeight="80" MaxHeight="150" MaxLength="820" VerticalScrollBarVisibility="Auto" />
+              <Button Content="Сохранить фразы" HorizontalAlignment="Left" Click="SaveListeningPhrases" Margin="0,8,0,4" />
+              <TextBlock x:Name="NikaListeningStatus" Foreground="#BCBEC5" TextWrapping="Wrap" />
               </StackPanel>
             </ScrollViewer>
             <StackPanel>

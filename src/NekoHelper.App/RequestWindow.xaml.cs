@@ -46,14 +46,22 @@ public partial class RequestWindow : Window
         return SubmitAsync();
     }
 
-    private void DismissRequest(object sender, RoutedEventArgs e) => Close();
+    internal event Action? Dismissed;
+
+    private void DismissRequest(object sender, RoutedEventArgs e) => Dismiss();
+
+    private void Dismiss()
+    {
+        Dismissed?.Invoke();
+        Close();
+    }
 
     private async void HandleKey(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Escape)
         {
             e.Handled = true;
-            Close();
+            Dismiss();
             return;
         }
         if (Suggestions.Visibility == Visibility.Visible && e.Key is Key.Up or Key.Down)
@@ -77,6 +85,11 @@ public partial class RequestWindow : Window
     {
         if (suppressSuggestions || Suggestions is null)
             return;
+        if (SpokenCommandQueue.Split(CommandInput.Text).Length > 1)
+        {
+            HideSuggestions();
+            return;
+        }
         var results = suggest(CommandInput.Text).Concat(CommandText.Suggest(CommandInput.Text))
             .DistinctBy(item => item.Command, StringComparer.CurrentCultureIgnoreCase).Take(5).ToArray();
         Suggestions.ItemsSource = results;

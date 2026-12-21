@@ -287,6 +287,7 @@ public partial class MainWindow
                 StopRecordingButton.IsEnabled = false;
                 RecordingStatus.Text = "Сохраняю запись…";
                 recordingStop ??= active.StopAsync();
+                UpdateAvatarCaptureIndicators();
             }
             return null;
         }
@@ -297,6 +298,7 @@ public partial class MainWindow
             RecordingAppPicker.IsOpen = false;
             var session = StartCapture();
             recording = session;
+            UpdateAvatarCaptureIndicators();
             StartRecordingButton.IsEnabled = RecordingOptions.IsEnabled = false;
             StopRecordingButton.IsEnabled = true;
             RecordingStatus.Text = $"Идёт запись · {SelectedRecordingSource().Label}";
@@ -330,6 +332,7 @@ public partial class MainWindow
         {
             recording = null;
             recordingStop = null;
+            UpdateAvatarCaptureIndicators();
             StartRecordingButton.IsEnabled = RecordingOptions.IsEnabled = true;
             StopRecordingButton.IsEnabled = false;
         }

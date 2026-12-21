@@ -1,6 +1,7 @@
 <ResourceDictionary x:Class="NekoHelper.App.Controls"
                     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:NekoHelper.App">
   <Style TargetType="Slider">
     <Setter Property="MinHeight" Value="26" />
     <Setter Property="SmallChange" Value="0.01" />
@@ -103,6 +104,29 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <Style x:Key="NikaActionComboRow" TargetType="ComboBoxItem" BasedOn="{StaticResource NikaComboRow}">
+    <Style.Resources>
+      <Style TargetType="ToolTip">
+        <Setter Property="Foreground" Value="#E8E9EC" />
+        <Setter Property="Background" Value="#30333C" />
+        <Setter Property="BorderBrush" Value="#5B6373" />
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="ToolTip">
+              <Border MaxWidth="248" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                      BorderThickness="1" CornerRadius="8" Padding="10,7">
+                <TextBlock Text="{TemplateBinding Content}" TextWrapping="Wrap" />
+              </Border>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Style>
+    </Style.Resources>
+    <Setter Property="ToolTipService.ToolTip" Value="{Binding Description}" />
+    <Setter Property="ToolTipService.Placement" Value="Right" />
+    <Setter Property="ToolTipService.HorizontalOffset" Value="8" />
+    <Setter Property="ToolTipService.InitialShowDelay" Value="350" />
+  </Style>
   <Style x:Key="NikaDropDownButton" TargetType="ToggleButton">
     <Setter Property="Foreground" Value="#E8E9EC" />
     <Setter Property="Background" Value="#282A31" />
@@ -156,13 +180,31 @@
               <Border Background="#30333C" BorderBrush="#5B6373" BorderThickness="1" CornerRadius="9" Padding="4"
                       MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
                       MaxHeight="{TemplateBinding MaxDropDownHeight}">
-                <ScrollViewer CanContentScroll="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                  <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
-                </ScrollViewer>
+                <DockPanel>
+                  <Grid x:Name="DropDownSearchRow" DockPanel.Dock="Top" Margin="3,3,3,5" Visibility="Collapsed">
+                    <TextBox x:Name="DropDownSearch" AutomationProperties.Name="Поиск по списку" />
+                    <TextBlock Text="Поиск…" Foreground="#A8ACB8" Margin="10,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                          <Setter Property="Visibility" Value="Collapsed" />
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding Text, ElementName=DropDownSearch}" Value="">
+                              <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                  </Grid>
+                  <ScrollViewer x:Name="DropDownScroll" CanContentScroll="True" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
+                  </ScrollViewer>
+                </DockPanel>
               </Border>
             </Popup>
           </Grid>
           <ControlTemplate.Triggers>
+            <Trigger Property="local:ComboSearch.Enabled" Value="True"><Setter TargetName="DropDownSearchRow" Property="Visibility" Value="Visible" /></Trigger>
             <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Button" Property="BorderBrush" Value="#A8B6CE" /></Trigger>
             <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45" /></Trigger>
           </ControlTemplate.Triggers>

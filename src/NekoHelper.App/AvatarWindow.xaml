@@ -7,7 +7,7 @@
         Background="Transparent" ShowInTaskbar="False" ShowActivated="False"
         Focusable="False" Topmost="True">
       <Border x:Name="AssistantAvatar" Margin="4"
-              CornerRadius="38" Background="#3F434E" BorderBrush="#666C7A" BorderThickness="1"
+              CornerRadius="38" Background="#3F434E"
               AutomationProperties.Name="Аватар Ники">
         <Border.RenderTransform><TranslateTransform /></Border.RenderTransform>
         <Border.Style>
@@ -37,6 +37,20 @@
         </Border.Style>
         <Grid>
           <local:AvatarMotion x:Name="AvatarPortrait" />
+          <Ellipse x:Name="AvatarOutline" StrokeThickness="3" Margin="1" Visibility="Collapsed" IsHitTestVisible="False" />
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+            <Border x:Name="RecordingBadge" Visibility="Collapsed" Width="14" Height="14" Margin="0,0,2,0"
+                    CornerRadius="7" Background="#382327" BorderBrush="#F68A91" BorderThickness="1"
+                    ToolTip="Идёт запись" AutomationProperties.Name="Идёт запись">
+              <Ellipse Width="6" Height="6" Fill="#FF717C" />
+            </Border>
+            <Border x:Name="ReplayBadge" Visibility="Collapsed" Width="14" Height="14"
+                    CornerRadius="7" Background="#1F3641" BorderBrush="#8ACFEA" BorderThickness="1"
+                    ToolTip="Мгновенный повтор включён" AutomationProperties.Name="Мгновенный повтор включён">
+              <Path Width="9" Height="9" Stretch="Uniform" Stroke="#A5DFF5" StrokeThickness="1.25"
+                    Data="M 2,3 A 3.5,3.5 0 1 1 2,8 M 2,1 L 2,4 L 5,4" />
+            </Border>
+          </StackPanel>
           <Ellipse Width="8" Height="8" HorizontalAlignment="Right"
                    VerticalAlignment="Bottom" Margin="0,0,1,1" RenderTransformOrigin="0.5,0.5">
             <Ellipse.RenderTransform><ScaleTransform /></Ellipse.RenderTransform>

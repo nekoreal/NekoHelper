@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
@@ -53,6 +54,18 @@ public partial class AvatarWindow : Window
         Width = size;
         Height = size;
         AssistantAvatar.CornerRadius = new CornerRadius((size - 8) / 2);
+    }
+
+    internal void SetCaptureIndicators(bool recording, bool replay)
+    {
+        RecordingBadge.Visibility = recording ? Visibility.Visible : Visibility.Collapsed;
+        ReplayBadge.Visibility = replay ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal void SetOutline(Color? color)
+    {
+        AvatarOutline.Stroke = color is { } outline ? new SolidColorBrush(outline) : null;
+        AvatarOutline.Visibility = color.HasValue ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public void SetListening(bool value)

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -9,8 +10,10 @@ namespace NekoHelper.App;
 public partial class MainWindow
 {
     private InstantReplay? replay;
+    private ReplayPreviewWindow? replayPreview;
     private ScreenRecording? replayCapture;
     private Task? replayStop;
+    private Task? replayObservation;
     private Task<string>? replayExport;
     private readonly DispatcherTimer replayTrim = new() { Interval = TimeSpan.FromSeconds(2) };
 
@@ -53,6 +56,7 @@ public partial class MainWindow
             {
                 ReplayToggleButton.IsEnabled = ReplaySaveButton.IsEnabled = false;
                 replayStop = active.StopAsync();
+                UpdateAvatarCaptureIndicators();
             }
             return null;
         }
@@ -62,12 +66,13 @@ public partial class MainWindow
         {
             replay = new InstantReplay(settings.ReplayMinutes);
             replayCapture = StartCapture(replay.Folder);
+            UpdateAvatarCaptureIndicators();
             ReplayToggleButton.Content = "Выключить повтор";
             ReplayMinutesInput.IsEnabled = false;
             ReplaySaveButton.IsEnabled = true;
             ReplayStatus.Text = "Буфер повтора включён.";
             replayTrim.Start();
-            _ = ObserveReplayAsync(replayCapture, replay);
+            replayObservation = ObserveReplayAsync(replayCapture, replay);
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or COMException)
@@ -90,6 +95,7 @@ public partial class MainWindow
             replayTrim.Stop();
             ReplaySaveButton.IsEnabled = false;
             replayStop = Task.CompletedTask;
+            UpdateAvatarCaptureIndicators();
             if (replayExport is { } export)
             {
                 try { await export; }
@@ -104,6 +110,7 @@ public partial class MainWindow
             replayCapture = null;
             replay = null;
             replayStop = null;
+            UpdateAvatarCaptureIndicators();
             ReplayMinutesInput.IsEnabled = ReplayToggleButton.IsEnabled = true;
             ReplaySaveButton.IsEnabled = false;
             ReplayToggleButton.Content = "Включить повтор";
@@ -147,8 +154,60 @@ public partial class MainWindow
         return error;
     }
 
+    private void OpenLastReplayButton(object sender, RoutedEventArgs e)
+    {
+        if (OpenLastReplay() is { } error)
+            ReplayStatus.Text = error;
+    }
+
+    private void ManageLastReplayButton(object sender, RoutedEventArgs e)
+    {
+        if (OpenLastReplay(inOverlay: true) is { } error)
+            ReplayStatus.Text = error;
+    }
+
+    private string? OpenLastReplay(bool inOverlay = false)
+    {
+        try
+        {
+            string? file = ReplayFiles.FindLatest(ScreenRecording.Folder, settings.LastRenamedReplay);
+            if (file is null)
+                return "Сохранённых повторов пока нет. Сначала скажи «Сохрани повтор».";
+            if (!inOverlay)
+            {
+                replayPreview?.Close();
+                using var player = Process.Start(new ProcessStartInfo(file) { UseShellExecute = true });
+                return null;
+            }
+            if (replayPreview is { } existing && existing.CurrentFile.Equals(file, StringComparison.OrdinalIgnoreCase))
+            {
+                existing.Activate();
+                return null;
+            }
+            replayPreview?.Close();
+            var preview = new ReplayPreviewWindow(file, name =>
+            {
+                settings = settings with { LastRenamedReplay = name };
+                return SaveSettings();
+            });
+            preview.Closed += (_, _) => replayPreview = null;
+            replayPreview = preview;
+            preview.Show();
+            return null;
+        }
+        catch (Win32Exception)
+        {
+            return "Windows не смогла открыть повтор в плеере по умолчанию.";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return "Не удалось открыть сохранённый повтор.";
+        }
+    }
+
     private void CloseReplay()
     {
+        replayPreview?.Close();
         replayTrim.Stop();
         if (replayCapture is { } capture)
             (replayStop ??= capture.StopAsync()).GetAwaiter().GetResult();

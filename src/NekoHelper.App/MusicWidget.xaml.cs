@@ -170,7 +170,7 @@ public partial class MusicWidget : UserControl, IDisposable
 
     internal string? Run(MusicAction action, string argument) => action switch
     {
-        MusicAction.Play => Play(),
+        MusicAction.Play => PlayFromLibrary(),
         MusicAction.Pause => Pause(),
         MusicAction.Stop => Stop(),
         MusicAction.Next => Move(1),
@@ -182,6 +182,22 @@ public partial class MusicWidget : UserControl, IDisposable
         MusicAction.Quieter => ChangeVolumeBy(-0.1),
         _ => null
     };
+
+    private string? PlayFromLibrary()
+    {
+        var track = FindLibraryTrackToPlay();
+        if (track is null)
+            return "В музыкальной библиотеке пока нет доступных треков.";
+        return PlayTrack(track);
+    }
+
+    private LocalMusicTrack? FindLibraryTrackToPlay()
+    {
+        var available = LibraryTracks.Where(track => File.Exists(track.Path)).ToArray();
+        return available.FirstOrDefault(track => track.Path == CurrentTrack) ??
+            available.FirstOrDefault(track => track.Folder.Path == category?.Folder) ??
+            available.FirstOrDefault();
+    }
 
     private string? ChooseCategory(string name)
     {
@@ -416,8 +432,13 @@ public partial class MusicWidget : UserControl, IDisposable
         return track is null ? $"Не нашла трек «{query}» в музыкальной библиотеке." : PlayTrack(track);
     }
 
-    private string? PlayTrack(LocalMusicTrack track)
+    internal LocalMusicTrack[] FindTrackOptions(string query) =>
+        MusicTrackMatch.Options(LibraryTracks.Where(track => File.Exists(track.Path)), query, category?.Folder);
+
+    internal string? PlayTrack(LocalMusicTrack track)
     {
+        if (!File.Exists(track.Path))
+            return "Трек больше недоступен.";
         var folder = CategoryPicker.Items.OfType<Category>().FirstOrDefault(item => item.Folder == track.Folder.Path);
         if (folder is null)
             return "Категория трека больше недоступна.";

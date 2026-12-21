@@ -1,5 +1,10 @@
 from pathlib import Path
 import array
+import base64
+from contextlib import redirect_stdout
+from functools import lru_cache
+import io
+import json
 import os
 import re
 import subprocess
@@ -65,12 +70,22 @@ def english_pcm(text, path):
         return audio.readframes(audio.getnframes())
 
 
+@lru_cache(maxsize=1)
+def load_model(model_path):
+    import torch
+
+    torch.set_num_threads(4)
+    importer = torch.package.PackageImporter(str(model_path))
+    model = importer.load_pickle("tts_models", "model")
+    model.to(torch.device("cpu"))
+    return model
+
+
 def render(text, voice_directory):
     if re.search(r"[A-Za-z]", text) and not re.search(r"[А-Яа-яЁё]", text):
         parts = [text]
     else:
         parts = re.split(r"([A-Za-z][A-Za-z0-9'’&-]*(?:[ \t]+[A-Za-z][A-Za-z0-9'’&-]*)*)", text)
-    model = None
     audio = bytearray()
     with tempfile.TemporaryDirectory() as folder:
         for part in parts:
@@ -79,27 +94,49 @@ def render(text, voice_directory):
             if re.search(r"[A-Za-z]", part):
                 audio.extend(english_pcm(part, Path(folder) / "english.wav"))
                 continue
-            if model is None:
-                import torch
+            import torch
 
-                torch.set_num_threads(4)
-                importer = torch.package.PackageImporter(str(voice_directory / "v5_6_ru.pt"))
-                model = importer.load_pickle("tts_models", "model")
-                model.to(torch.device("cpu"))
+            model = load_model(voice_directory / "v5_6_ru.pt")
             samples = model.apply_tts(text=russian_numbers(part), speaker="xenia", sample_rate=24000)
             pcm = array.array("h", (samples.clamp(-1, 1) * 32767).to(torch.int16).tolist())
             audio.extend(pcm.tobytes())
     return audio
 
 
+def write_wave(output, pcm):
+    with wave.open(output, "wb") as audio:
+        audio.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        audio.writeframes(pcm)
+
+
+def run_worker(voice_directory):
+    with redirect_stdout(sys.stderr):
+        render("М? Я слушаю.", voice_directory)
+    print("ready", flush=True)
+    for line in sys.stdin:
+        try:
+            with redirect_stdout(sys.stderr):
+                pcm = render(json.loads(line), voice_directory)
+            if not pcm:
+                print("", flush=True)
+                continue
+            output = io.BytesIO()
+            write_wave(output, pcm)
+            print(base64.b64encode(output.getvalue()).decode("ascii"), flush=True)
+        except Exception as error:
+            print(error, file=sys.stderr, flush=True)
+            print("", flush=True)
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--worker":
+        run_worker(Path(sys.argv[2]))
+        return
     voice_directory = Path(__file__).resolve().parents[1] / "models" / "silero"
     output_path = Path(sys.argv[1]) if len(sys.argv) > 1 else voice_directory / "listening.wav"
     text = sys.stdin.read() if len(sys.argv) > 1 else "М? Я слушаю."
     pcm = render(text, voice_directory)
-    with wave.open(str(output_path), "wb") as output:
-        output.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
-        output.writeframes(pcm)
+    write_wave(str(output_path), pcm)
 
 
 if __name__ == "__main__":

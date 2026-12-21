@@ -1,0 +1,36 @@
+<Window x:Class="NekoHelper.App.ReplayPreviewWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:ClassModifier="internal" Title="Последний повтор" Width="710" Height="506" MinWidth="320" MinHeight="310"
+        WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="NoResize"
+        AllowsTransparency="True" Background="Transparent" ShowInTaskbar="False" Topmost="True"
+        FontFamily="Segoe UI" Foreground="#E4E6EB" PreviewKeyDown="HandleKey" Loaded="LoadPreview">
+  <Border Background="#F92B2C30" BorderBrush="#565861" BorderThickness="1" CornerRadius="18" Padding="14">
+    <DockPanel>
+      <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8" MouseLeftButtonDown="DragHeader">
+        <Button DockPanel.Dock="Right" Content="×" Click="Dismiss" Width="29" ToolTip="Закрыть" AutomationProperties.Name="Закрыть" />
+        <TextBlock x:Name="ReplayTitle" FontSize="17" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0" />
+      </DockPanel>
+      <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+        <DockPanel>
+          <TextBlock x:Name="TimeLabel" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0" Text="0:00 / 0:00" />
+          <Slider x:Name="Timeline" Maximum="1" IsEnabled="False" ValueChanged="Seek" AutomationProperties.Name="Позиция воспроизведения" />
+        </DockPanel>
+        <WrapPanel Margin="0,5,0,0">
+          <Button x:Name="PlayButton" Content="Пауза" IsEnabled="False" Click="TogglePlayback" Margin="0,0,6,3" />
+          <Button x:Name="RenameButton" Content="Переименовать" IsEnabled="False" Click="ShowRename" Margin="0,0,6,3" />
+          <Button Content="Открыть папку" Click="RevealFolder" Margin="0,0,0,3" />
+        </WrapPanel>
+        <DockPanel x:Name="RenameRow" Visibility="Collapsed" Margin="0,5,0,0">
+          <Button DockPanel.Dock="Right" Content="Сохранить имя" Click="SaveName" Margin="8,0,0,0" />
+          <TextBox x:Name="NameInput" MaxLength="180" AutomationProperties.Name="Новое имя ролика" />
+        </DockPanel>
+        <TextBlock x:Name="PreviewStatus" Text="Подготавливаю видео…" Foreground="#BFC1C9" Margin="0,5,0,0" TextWrapping="Wrap" />
+      </StackPanel>
+      <Border Background="#141518" CornerRadius="8" ClipToBounds="True">
+        <MediaElement x:Name="ReplayMedia" Stretch="Uniform" ScrubbingEnabled="True" LoadedBehavior="Manual" UnloadedBehavior="Close"
+                      MediaOpened="MediaOpened" MediaEnded="MediaEnded" MediaFailed="MediaFailed" />
+      </Border>
+    </DockPanel>
+  </Border>
+</Window>

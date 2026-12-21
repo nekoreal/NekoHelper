@@ -5,11 +5,14 @@ namespace NekoHelper.App;
 internal static class MusicTrackMatch
 {
     internal static LocalMusicTrack? Best(IEnumerable<LocalMusicTrack> tracks, string query, string? currentCategory)
+        => Options(tracks, query, currentCategory).FirstOrDefault();
+
+    internal static LocalMusicTrack[] Options(IEnumerable<LocalMusicTrack> tracks, string query, string? currentCategory)
     {
         string exact = AppCommandNames.Normalize(query);
         string spoken = AppCommandNames.PronunciationKey(query);
         if (spoken.Length == 0)
-            return null;
+            return [];
 
         string[] words = Words(query);
         var candidates = tracks.ToArray();
@@ -19,11 +22,13 @@ internal static class MusicTrackMatch
             ranked = AppCommandNames.MatchByName(candidates, track => track.Title, query, allowApproximate: true)
                 .Select(track => (track, 1)).ToArray();
 
-        return ranked.OrderByDescending(candidate => candidate.Score)
+        int best = ranked.Select(candidate => candidate.Score).DefaultIfEmpty().Max();
+        return ranked.Where(candidate => candidate.Score >= (best >= 95 ? best : best - 5))
+            .OrderByDescending(candidate => candidate.Score)
             .ThenByDescending(candidate => candidate.Track.Folder.Path == currentCategory)
             .ThenBy(candidate => candidate.Track.Title.Length)
             .ThenBy(candidate => candidate.Track.Path, StringComparer.OrdinalIgnoreCase)
-            .Select(candidate => candidate.Track).FirstOrDefault();
+            .Select(candidate => candidate.Track).ToArray();
     }
 
     internal static IEnumerable<LocalMusicTrack> SearchLocal(IEnumerable<LocalMusicTrack> tracks, string query)

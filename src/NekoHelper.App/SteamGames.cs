@@ -32,10 +32,6 @@ internal static partial class SteamGames
         return false;
     }
 
-    public static IReadOnlyList<string> FindInstalled(string gameName) =>
-        ListInstalled().Where(game => game.Name.Equals(gameName, StringComparison.OrdinalIgnoreCase))
-            .Select(game => game.Id).ToArray();
-
     internal sealed record InstalledGame(string Id, string Name);
 
     public static IReadOnlyList<InstalledGame> ListInstalled()

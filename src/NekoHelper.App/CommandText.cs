@@ -8,7 +8,7 @@ internal sealed record CommandSuggestion(string Label, string Command, bool Exec
 
 internal readonly record struct CommandText(CommandKind Kind, string Argument)
 {
-    private static readonly string[] WakePhrases = ["эй ника", "ника"];
+    private static readonly string[] WakePhrases = ["ника", "нико", "ник", "ниик", "никусь", "никуль", "никуля"];
     private static readonly string[] GamePhrases = ["запусти игру", "открой игру", "запускай игру"];
     private static readonly string[] SearchPhrases =
     [
@@ -110,7 +110,22 @@ internal readonly record struct CommandText(CommandKind Kind, string Argument)
         return new($"Загуглить «{preview}»", $"Загугли {query}", true);
     }
 
-    public static bool TryStripWake(string text, out string rest) => TryPrefix(Clean(text), WakePhrases, out rest);
+    public static bool TryStripWake(string text, out string rest)
+    {
+        text = Clean(text);
+        if (TryPrefix(text, WakePhrases, out rest) ||
+            (TryPhrase(text, "эй", out string addressed) && TryPrefix(addressed, WakePhrases, out rest)))
+            return true;
+        rest = text;
+        return false;
+    }
+
+    internal static string PreferWakeTranscript(string first, IReadOnlyList<string> alternatives)
+    {
+        if (TryStripWake(first, out _))
+            return first;
+        return alternatives.FirstOrDefault(candidate => TryStripWake(candidate, out _)) ?? first;
+    }
 
     public static string? GetExplicitOpenTarget(string text)
     {
@@ -190,6 +205,9 @@ internal readonly record struct CommandText(CommandKind Kind, string Argument)
             _ => target
         };
     }
+
+    internal static string CleanTranscript(string text) =>
+        Regex.Replace(Regex.Replace(text, @"(?<!\w)\.|\.(?!\w)|(?<!\d),|,(?!\d)", " "), @"\s+", " ").Trim();
 
     private static string Clean(string text) => text.Trim();
 
