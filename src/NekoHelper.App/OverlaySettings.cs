@@ -21,7 +21,8 @@ internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, doubl
     Shortcut? ReplaySaveShortcut = null, int RecordingMicrophoneLevel = 100, int RecordingAppLevel = 100,
     Dictionary<string, int>? RecordingAppLevels = null, string[]? ListeningPhrases = null,
     Dictionary<NikaMode, ModePreset>? ModePresets = null, ApplicationEventRule[]? ApplicationEvents = null, string? LastRenamedReplay = null,
-    Dictionary<string, string>? SteamGameAliases = null)
+    Dictionary<string, string>? SteamGameAliases = null, string[]? WakePhrases = null, bool VoiceWakeGreetingEnabled = true,
+    bool CaptureRecordingCursor = false, string RecordingCodec = "libx264", int RecordingFramesPerSecond = 30, Dictionary<string, string>? MusicTrackAliases = null)
 {
     private static readonly string SettingsFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "overlay.json");
@@ -59,7 +60,7 @@ internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, doubl
 }
 
 internal sealed record AppCommand(string Name, string ExePath, string? BuiltInCommand = null, string[]? Responses = null,
-    CommandStep[]? Steps = null);
+    CommandStep[]? Steps = null, string[]? Phrases = null);
 
 internal enum StepKind
 {
@@ -67,6 +68,8 @@ internal enum StepKind
     PauseMusic, StopMusic, NextTrack, PreviousTrack, MusicLouder, MusicQuieter, ShowMusic,
     SelectTab, CloseTab, OpenInBrowser, SearchWeb, ShowOverlay, HideOverlay, Wait, Call, StartGame, SearchMusic, PlayTrack,
     StartRecording, StopRecording, ToggleRecording, StartReplay, StopReplay, ToggleReplay, SaveReplay, ShowNotification,
-    SwitchMode, PickSteamGame, SetAvatarColor, SetNotifications, ScheduleReminder, ShowLastReplay
+    SwitchMode, PickSteamGame, SetAvatarColor, SetNotifications, ScheduleReminder, ShowLastReplay, PlayCategory, RecognizeMusic, SendTelegramMessage, AddRecordingMarker, ShowRecordingMarkers
 }
-internal sealed record CommandStep(StepKind Kind, string Argument, bool ShowPlayer = false, NoticeOptions? Notification = null);
+internal sealed record CommandStep(StepKind Kind, string Argument, bool ShowPlayer = false, NoticeOptions? Notification = null,
+    bool SpeakTrackTitle = false, TelegramGroupTarget? TelegramGroup = null);
+internal sealed record TelegramGroupTarget(long AccountId, long Id, bool IsSupergroup, string Title);

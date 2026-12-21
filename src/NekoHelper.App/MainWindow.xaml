@@ -176,10 +176,42 @@
                        Content="События" />
           <RadioButton x:Name="RemindersCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
                        Content="Напоминания" />
+          <RadioButton x:Name="TelegramCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
+                       Content="Telegram" />
           </StackPanel>
         </ScrollViewer>
         <Border Grid.Column="1" BorderBrush="#484A52" BorderThickness="1,0,0,0" Padding="20,0,0,0">
           <Grid>
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <ScrollViewer.Style>
+                <Style TargetType="ScrollViewer">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsChecked, ElementName=TelegramCategory}" Value="True">
+                      <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </ScrollViewer.Style>
+              <StackPanel Margin="0,0,12,0">
+                <TextBlock Text="Telegram" FontSize="20" Margin="0,0,0,12" />
+                <TextBlock Text="Подключи личный аккаунт, чтобы Ника могла отправлять сообщения от твоего имени после подтверждения." TextWrapping="Wrap" />
+                <Button Content="Получить API ID и API hash ↗" Click="OpenTelegramCredentials" HorizontalAlignment="Left" Margin="0,10,0,12" />
+                <TextBlock Text="API ID" />
+                <TextBox x:Name="TelegramApiId" Margin="0,4,0,10" />
+                <TextBlock Text="API hash" />
+                <PasswordBox x:Name="TelegramApiHash" Margin="0,4,0,10" Background="#272930" Foreground="#E1E1E4" BorderBrush="#494D57" Padding="8" />
+                <TextBlock Text="Номер телефона в международном формате" />
+                <TextBox x:Name="TelegramPhone" Margin="0,4,0,10" />
+                <TextBlock x:Name="TelegramLoginLabel" Visibility="Collapsed" />
+                <PasswordBox x:Name="TelegramLoginValue" Visibility="Collapsed" Margin="0,4,0,10" Background="#272930" Foreground="#E1E1E4" BorderBrush="#494D57" Padding="8" />
+                <WrapPanel Margin="0,0,0,12">
+                  <Button x:Name="TelegramConnectButton" Content="Подключить" Click="ConnectTelegram" Margin="0,0,8,0" />
+                  <Button x:Name="TelegramDisconnectButton" Content="Сбросить подключение" Click="DisconnectTelegram" />
+                </WrapPanel>
+                <TextBlock x:Name="TelegramStatus" Foreground="#BCBEC5" TextWrapping="Wrap" />
+              </StackPanel>
+            </ScrollViewer>
             <DockPanel>
               <DockPanel.Style>
                 <Style TargetType="DockPanel">
@@ -323,6 +355,10 @@
                 <WrapPanel>
                   <Button x:Name="StartRecordingButton" Content="Начать запись" Click="StartRecording" Margin="0,0,6,4" />
                   <Button x:Name="StopRecordingButton" Content="Остановить" Click="StopRecording" IsEnabled="False" Margin="0,0,6,4" />
+                  <Button Content="Последняя запись" Click="OpenLastRecording" Margin="0,0,6,4" />
+                  <Button x:Name="AddRecordingMarkerButton" Content="Отметить момент" Click="AddRecordingMarkerButtonClick"
+                          IsEnabled="False" Margin="0,0,6,4" />
+                  <Button Content="Метки записей" Click="ShowRecordingMarkersButton" Margin="0,0,6,4" />
                   <Button Content="Последний повтор" Click="OpenLastReplayButton" Margin="0,0,6,4" />
                   <Button Content="Управление повтором" Click="ManageLastReplayButton" Margin="0,0,6,4" />
                   <Button Content="Папка записей" Click="OpenRecordingsFolder" Margin="0,0,0,4" />
@@ -342,6 +378,14 @@
                   </DockPanel>
                   <Label Content="_Качество" Target="{Binding ElementName=RecordingQuality}" Foreground="#E1E1E4" Margin="0,8,0,0" />
                   <ComboBox x:Name="RecordingQuality" DisplayMemberPath="Label" SelectionChanged="RecordingQualityChanged" />
+                  <Label Content="Частота _кадров/с" Target="{Binding ElementName=RecordingFrameRate}" Foreground="#E1E1E4" Margin="0,8,0,0" />
+                  <ComboBox x:Name="RecordingFrameRate" SelectionChanged="RecordingFrameRateChanged" />
+                  <Label Content="_Кодек видео" Target="{Binding ElementName=RecordingCodecInput}" Foreground="#E1E1E4" Margin="0,8,0,0" />
+                  <ComboBox x:Name="RecordingCodecInput" DisplayMemberPath="Label" SelectionChanged="RecordingCodecChanged"
+                            ToolTip="Для записи и мгновенного повтора. Применяется при следующем запуске захвата." />
+                  <CheckBox x:Name="RecordingCursor" Content="Показывать курсор в видео" Foreground="#E1E1E4"
+                            Margin="0,8,0,0" Checked="RecordingCursorChanged" Unchecked="RecordingCursorChanged"
+                            ToolTip="Для записи и мгновенного повтора. Применяется при следующем запуске захвата." />
                   <TextBlock x:Name="RecordingEstimate" Foreground="#BCBEC5" Margin="0,6,0,0" />
                     </StackPanel>
                   </Border>
@@ -471,6 +515,11 @@
                           AutomationProperties.Name="Команда для настройки" />
                 <Label Content="_Название для команды" Target="{Binding ElementName=AppCommandName}" Foreground="#E1E1E4" />
                 <TextBox x:Name="AppCommandName" MaxLength="80" Padding="6" />
+                <Label Content="Как можно сказать" Target="{Binding ElementName=AppCommandPhrases}" Foreground="#E1E1E4" />
+                <TextBlock Text="По одной фразе на строку. Например, «Поищи {запрос} в музыке»."
+                           Foreground="#BCBEC5" TextWrapping="Wrap" Margin="0,0,0,5" />
+                <TextBox x:Name="AppCommandPhrases" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="4000"
+                         MinHeight="55" MaxHeight="130" VerticalScrollBarVisibility="Auto" Padding="6" />
                 <Label Content="Действия по порядку" Foreground="#E1E1E4" />
                 <StackPanel x:Name="CommandSteps" />
                 <ComboBox x:Name="StepType" local:ComboSearch.Enabled="True" ItemContainerStyle="{StaticResource NikaActionComboRow}" DisplayMemberPath="Label" AutomationProperties.Name="Новое действие" />
@@ -502,10 +551,21 @@
                 <ComboBox x:Name="VoiceMicrophonePicker" DisplayMemberPath="Label" MinWidth="140"
                           AutomationProperties.Name="Микрофон Ники" SelectionChanged="ChangeMicrophone" />
               </DockPanel>
-              <CheckBox x:Name="VoiceEnabled" Content="Слушать обращение «Ника»" Foreground="#E1E1E4"
+              <CheckBox x:Name="VoiceEnabled" Content="Слушать голосовые обращения" Foreground="#E1E1E4"
                         Checked="ChangeVoiceEnabled" Unchecked="ChangeVoiceEnabled" />
               <TextBlock x:Name="VoiceStatus" Text="Микрофон выключен." Foreground="#BCBEC5"
                          TextWrapping="Wrap" Margin="0,10,0,0" />
+              <Label Content="На какие обращения отзываться" Target="{Binding ElementName=WakePhrasesInput}"
+                     Foreground="#E1E1E4" Margin="0,10,0,0" />
+              <TextBlock Text="Одно имя или короткое обращение на строку. До 16 вариантов."
+                         Foreground="#BCBEC5" TextWrapping="Wrap" Margin="0,0,0,5" />
+              <TextBox x:Name="WakePhrasesInput" AcceptsReturn="True" TextWrapping="Wrap"
+                       MinHeight="80" MaxHeight="140" MaxLength="1080" VerticalScrollBarVisibility="Auto" />
+              <WrapPanel Margin="0,8,0,4">
+                <Button Content="Сохранить обращения" Click="SaveWakePhrases" Margin="0,0,6,4" />
+                <Button Content="Вернуть стандартные" Click="ResetWakePhrases" Margin="0,0,0,4" />
+              </WrapPanel>
+              <TextBlock x:Name="WakePhrasesStatus" Foreground="#BCBEC5" TextWrapping="Wrap" />
               <CheckBox x:Name="ChimeEnabled" Content="Тихий сигнал при вызове" Foreground="#E1E1E4"
                         Margin="0,18,0,0" Checked="ChangeChimeEnabled" Unchecked="ChangeChimeEnabled" />
               <Label Content="_Громкость сигнала" Target="{Binding ElementName=ChimeVolume}" Foreground="#E1E1E4" />
@@ -523,6 +583,10 @@
                       Width="200" HorizontalAlignment="Left" Value="0.35" ValueChanged="ChangeNikaVoiceVolume" />
               <Button x:Name="PreviewNikaVoiceButton" Content="Послушать голос Xenia" HorizontalAlignment="Left"
                       Click="PreviewNikaVoice" Margin="0,8,0,4" />
+              <CheckBox x:Name="SpeakOnVoiceWake" Content="Озвучивать приветствие после обращения голосом"
+                        Foreground="#E1E1E4" Margin="0,8,0,0"
+                        Checked="ChangeVoiceWakeGreeting" Unchecked="ChangeVoiceWakeGreeting"
+                        ToolTip="Микрофон продолжает слушать во время приветствия." />
               <Label Content="Фразы при открытии запроса" Target="{Binding ElementName=NikaListeningPhrases}"
                      Foreground="#E1E1E4" Margin="0,8,0,0" />
               <TextBlock Text="По одной фразе на строку, до 8 вариантов. Лучше короткие реплики."

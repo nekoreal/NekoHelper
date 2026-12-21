@@ -4,6 +4,10 @@ internal enum MusicAction { Show, Play, Pause, Stop, Next, Previous, Category, V
 
 internal readonly record struct MusicCommand(MusicAction Action, string Argument = "")
 {
+    private static readonly string[] CategoryPhrases =
+        ["включи музыку из категории", "включи музыку из папки", "включи категорию", "включи категорие",
+         "включи категории", "включи категория", "переключи музыку на", "категория музыки"];
+
     public static MusicCommand? Parse(string input)
     {
         if (CommandText.TryStripWake(input, out string command))
@@ -26,9 +30,7 @@ internal readonly record struct MusicCommand(MusicAction Action, string Argument
         if (simple is not null)
             return simple;
 
-        string[] categoryPrefixes = ["включи музыку из категории ", "включи музыку из папки ",
-            "включи категорию ", "переключи музыку на ", "категория музыки "];
-        foreach (string prefix in categoryPrefixes)
+        foreach (string prefix in CategoryPhrases)
         {
             if (CommandText.TryPhrase(input, prefix, out string category))
                 return new(MusicAction.Category, category.Trim(' ', '«', '»', '"'));
@@ -42,6 +44,15 @@ internal readonly record struct MusicCommand(MusicAction Action, string Argument
                 return new(MusicAction.Volume, volume.ToLowerInvariant());
         }
         return null;
+    }
+
+    internal static int? ReadVolumeReply(string input)
+    {
+        if (Parse(input) is { Action: MusicAction.Volume } command)
+            input = command.Argument;
+        if (CommandText.TryPhrase(input, "на", out string rest))
+            input = rest;
+        return ReadPercent(input);
     }
 
     public static int? ReadPercent(string input)

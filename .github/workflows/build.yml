@@ -21,6 +21,14 @@ jobs:
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: ./scripts/install-music-tools.ps1
+      - uses: actions/setup-python@v5
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          python-version: '3.13'
+      - name: Package Shazam helper for release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: ./scripts/install-shazam-tool.ps1
       - name: Build and package
         shell: pwsh
         run: ./scripts/build.ps1 -Publish

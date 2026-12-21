@@ -12,14 +12,33 @@ public partial class ClarificationWindow : Window
     private readonly TaskCompletionSource<int?> selection = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(25) };
     private readonly int optionCount;
+    private readonly IReadOnlyList<(string Title, string Detail)> items;
+    private readonly Func<string, IEnumerable<int>>? searchItems;
+    private SearchRow[] visibleRows = [];
+    private sealed record SearchRow(int Index, string Label, string Detail);
     private int? selected;
 
-    internal ClarificationWindow(IReadOnlyList<(string Title, string Detail)> items, bool voiceActive)
+    internal ClarificationWindow(IReadOnlyList<(string Title, string Detail)> items, bool voiceActive,
+        Func<string, IEnumerable<int>>? searchItems = null, bool hasSuggestions = true)
     {
         InitializeComponent();
+        this.items = items;
+        this.searchItems = searchItems;
         optionCount = items.Count;
+        if (searchItems is not null)
+        {
+            ChoiceScroll.Visibility = Visibility.Collapsed;
+            Search.Visibility = SearchResults.Visibility = Visibility.Visible;
+            UpdateSearchResults();
+            if (!hasSuggestions)
+                SearchResults.SelectedIndex = -1;
+            Loaded += (_, _) => Search.Focus();
+            return;
+        }
         Question.Text = items.Count == 2 ? "Первый или второй?" : "Какой вариант выбрать?";
-        Hint.Text = voiceActive ? "Нажми на вариант или скажи его номер." : "Нажми на вариант или его номер.";
+        Hint.Text = items.Count > MaxOptions
+            ? voiceActive ? "Можно нажать любой вариант или назвать номер от 1 до 5." : "Нажми на нужный вариант."
+            : voiceActive ? "Нажми на вариант или скажи его номер." : "Нажми на вариант или его номер.";
         for (int index = 0; index < items.Count; index++)
         {
             int choice = index;
@@ -54,7 +73,7 @@ public partial class ClarificationWindow : Window
         if (AppCommandNames.Normalize(text) is "отмена" or "отмени" or "стоп" or "стой" or "закрой")
             Close();
         else
-            Select(ParseNumber(text));
+            SelectVisible(ParseNumber(text));
     }
 
     internal static int ParseNumber(string text)
@@ -73,6 +92,38 @@ public partial class ClarificationWindow : Window
         };
     }
 
+    private void SearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (searchItems is not null)
+            UpdateSearchResults();
+    }
+
+    private void UpdateSearchResults()
+    {
+        visibleRows = searchItems!(Search.Text).Select((item, position) =>
+            new SearchRow(item, position < MaxOptions ? $"{position + 1}. {items[item].Title}" : items[item].Title,
+                items[item].Detail)).ToArray();
+        SearchResults.ItemsSource = visibleRows;
+        SearchResults.SelectedIndex = visibleRows.Length == 0 ? -1 : 0;
+        Hint.Text = visibleRows.Length == 0 ? "По этому названию ничего не нашлось. Очисти поиск, чтобы увидеть все треки."
+            : "Enter — включить · Esc — закрыть";
+    }
+
+    private void PickSearchResult(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject source &&
+            ItemsControl.ContainerFromElement(SearchResults, source) is ListBoxItem { Content: SearchRow row })
+            Select(row.Index);
+    }
+
+    private void SelectVisible(int index)
+    {
+        if (searchItems is null)
+            Select(index);
+        else if (index >= 0 && index < Math.Min(MaxOptions, visibleRows.Length))
+            Select(visibleRows[index].Index);
+    }
+
     private void Select(int index)
     {
         if (index < 0 || index >= optionCount)
@@ -87,10 +138,17 @@ public partial class ClarificationWindow : Window
     {
         if (e.Key == Key.Escape)
             Close();
-        else if (e.Key is >= Key.D1 and <= Key.D5)
-            Select(e.Key - Key.D1);
-        else if (e.Key is >= Key.NumPad1 and <= Key.NumPad5)
-            Select(e.Key - Key.NumPad1);
+        else if (searchItems is not null && e.Key == Key.Enter && SearchResults.SelectedItem is SearchRow row)
+            Select(row.Index);
+        else if (searchItems is not null && Search.IsKeyboardFocused && (e.Key is Key.Up or Key.Down) && visibleRows.Length > 0)
+        {
+            SearchResults.SelectedIndex = Math.Clamp(SearchResults.SelectedIndex + (e.Key == Key.Down ? 1 : -1), 0, visibleRows.Length - 1);
+            SearchResults.ScrollIntoView(SearchResults.SelectedItem);
+        }
+        else if (!Search.IsKeyboardFocused && e.Key is >= Key.D1 and <= Key.D5)
+            SelectVisible(e.Key - Key.D1);
+        else if (!Search.IsKeyboardFocused && e.Key is >= Key.NumPad1 and <= Key.NumPad5)
+            SelectVisible(e.Key - Key.NumPad1);
         else
             return;
         e.Handled = true;

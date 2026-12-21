@@ -40,10 +40,13 @@ public partial class MainWindow : Window
     private VoiceInput? voice;
     private WhisperCommandRecognizer? commandRecognizer;
     private CancellationTokenSource? commandRecognition;
+    private string[] activeWakePhrases = [];
     private CancellationTokenSource? commandQueue;
     private int voiceGeneration;
     private bool updatingMicrophones;
     private bool wakeUtterance;
+    private string? wakeGreeting;
+    private long wakeGreetingUntil;
     private long voiceDeadline;
     private readonly DispatcherTimer listenTimeout = new() { Interval = TimeSpan.FromSeconds(8) };
     private bool avatarRegistered;
@@ -84,7 +87,11 @@ public partial class MainWindow : Window
                 Name = command.Name == command.BuiltInCommand ? updated! : command.Name,
                 BuiltInCommand = updated
             };
-        }).Select(command =>
+        }).Select(command => command is { BuiltInCommand: "включи категорию", Steps: { } steps }
+            ? command with { Steps = steps.Select(step =>
+                step.Kind == StepKind.Music && step.Argument.Contains("{запрос}", StringComparison.Ordinal)
+                    ? step with { Kind = StepKind.PlayCategory } : step).ToArray() }
+            : command).Select(command =>
             command.Responses is { Length: > 0 } ? command with {
                 Steps = [.. GetEditableSteps(command), new CommandStep(StepKind.Speak,
                     string.Join(Environment.NewLine, command.Responses))], Responses = null
@@ -133,8 +140,10 @@ public partial class MainWindow : Window
         ChimeEnabled.IsChecked = settings.ChimeEnabled;
         ChimeVolume.Value = settings.ChimeVolume is >= 0 and <= 1 ? settings.ChimeVolume : 0.25;
         NikaVoiceEnabled.IsChecked = settings.NikaVoiceEnabled;
+        SpeakOnVoiceWake.IsChecked = settings.VoiceWakeGreetingEnabled;
         NikaVoiceVolume.Value = settings.NikaVoiceVolume is >= 0 and <= 1 ? settings.NikaVoiceVolume : 0.35;
         NikaListeningPhrases.Text = string.Join(Environment.NewLine, CurrentListeningPhrases);
+        ApplyWakePhrases();
         PreviewNikaVoiceButton.IsEnabled = nikaVoice.ListeningAvailable || nikaVoice.Available;
         if (!PreviewNikaVoiceButton.IsEnabled)
             PreviewNikaVoiceButton.ToolTip = "Файлы офлайн-голоса Xenia не найдены.";
@@ -255,6 +264,7 @@ public partial class MainWindow : Window
         if (AppCommandsList.SelectedItem is AppCommand command)
         {
             AppCommandName.Text = command.Name;
+            AppCommandPhrases.Text = string.Join(Environment.NewLine, command.Phrases ?? []);
             LoadCommandSteps(GetEditableSteps(command));
             if (command.Responses is { Length: > 0 })
                 AddCard(new(StepKind.Speak, string.Join(Environment.NewLine, command.Responses)), false);
@@ -279,14 +289,37 @@ public partial class MainWindow : Window
             AppCommandStatus.Text = "Укажи фразу и добавь хотя бы одно действие.";
             return;
         }
-        if (VisibleAppCommands().Any(item => item != previous && NormalizeAppName(item.Name) == NormalizeAppName(name)))
+        var phrases = AppCommandPhrases.Text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (!CommandPhrases.IsValid(name) || name.Contains(CommandPhrases.Placeholder, StringComparison.Ordinal) ||
+            phrases.Any(phrase => phrase.Length > 160 || !CommandPhrases.IsValid(phrase)))
         {
-            AppCommandStatus.Text = "Команда с таким названием уже есть.";
+            AppCommandStatus.Text = "Название должно содержать слова. В каждой дополнительной фразе можно указать один {запрос}. До 160 символов на фразу.";
+            return;
+        }
+        if (phrases.Any(phrase => phrase.Contains(CommandPhrases.Placeholder, StringComparison.Ordinal)) &&
+            !steps.Any(step => step.Argument.Contains(CommandPhrases.Placeholder, StringComparison.Ordinal)))
+        {
+            AppCommandStatus.Text = "Чтобы передать услышанный текст, добавь {запрос} в параметры хотя бы одного действия.";
+            return;
+        }
+        var phraseKeys = phrases.Prepend(name).Select(CommandPhrases.Key).ToHashSet(StringComparer.Ordinal);
+        if (phraseKeys.Count != phrases.Length + 1)
+        {
+            AppCommandStatus.Text = "Убери повторяющиеся фразы и фразы, совпадающие с названием команды.";
+            return;
+        }
+        var conflict = VisibleAppCommands().FirstOrDefault(item => item != previous &&
+            ((item.Phrases ?? []).Append(item.Name).Append(item.BuiltInCommand ?? item.Name)
+                .Any(phrase => phraseKeys.Contains(CommandPhrases.Key(phrase))) ||
+             NormalizeAppName(item.Name) == NormalizeAppName(name)));
+        if (conflict is not null)
+        {
+            AppCommandStatus.Text = $"Одна из фраз уже занята командой «{conflict.Name}».";
             return;
         }
         var commands = (settings.AppCommands ?? []).Where(item => item != previous).ToList();
         string executable = steps.FirstOrDefault(step => step.Kind == StepKind.OpenExe)?.Argument ?? "";
-        commands.Add(new(name, executable, previous?.BuiltInCommand, null, steps));
+        commands.Add(new(name, executable, previous?.BuiltInCommand, null, steps, phrases.Length == 0 ? null : phrases));
         StoreAppCommands([.. commands.OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)]);
     }
 
@@ -300,6 +333,7 @@ public partial class MainWindow : Window
     {
         AppCommandsList.SelectedItem = null;
         AppCommandName.Clear();
+        AppCommandPhrases.Clear();
 
         LoadCommandSteps(null);
         AppCommandName.Focus();
@@ -322,6 +356,7 @@ public partial class MainWindow : Window
         settings = settings with { AppCommands = commands };
         RefreshAppCommands();
         AppCommandName.Clear();
+        AppCommandPhrases.Clear();
 
         LoadCommandSteps(null);
         AppCommandStatus.Text = SaveSettings() ? "Список команд сохранён." : "Не удалось записать настройки на диск.";
@@ -353,13 +388,54 @@ public partial class MainWindow : Window
 
     private void ChangeNikaVoiceVolume(object sender, RoutedPropertyChangedEventArgs<double> e) => SaveNikaVoiceSettings();
 
+    private void ChangeVoiceWakeGreeting(object sender, RoutedEventArgs e) => SaveNikaVoiceSettings();
+
     private void SaveNikaVoiceSettings()
     {
         if (!IsLoaded)
             return;
-        settings = settings with { NikaVoiceEnabled = NikaVoiceEnabled.IsChecked == true, NikaVoiceVolume = NikaVoiceVolume.Value };
+        settings = settings with
+        {
+            NikaVoiceEnabled = NikaVoiceEnabled.IsChecked == true,
+            NikaVoiceVolume = NikaVoiceVolume.Value,
+            VoiceWakeGreetingEnabled = SpeakOnVoiceWake.IsChecked == true,
+        };
         SaveSettings();
     }
+
+    private void ApplyWakePhrases()
+    {
+        IReadOnlyList<string> phrases = settings.WakePhrases is { Length: > 0 } custom
+            ? custom : CommandText.DefaultWakePhrases;
+        activeWakePhrases = phrases.OrderByDescending(phrase => phrase.Length).ToArray();
+        WakePhrasesInput.Text = string.Join(Environment.NewLine, phrases);
+    }
+
+    private void SaveWakePhrases(object sender, RoutedEventArgs e)
+    {
+        var phrases = CommandText.ReadWakePhrases(WakePhrasesInput.Text);
+        if (phrases.Length is 0 or > 16 || phrases.Any(phrase => phrase.Length > 60))
+        {
+            WakePhrasesStatus.Text = "Укажи от 1 до 16 обращений, до 60 символов каждое.";
+            return;
+        }
+        UpdateWakePhrases(phrases);
+    }
+
+    private void ResetWakePhrases(object sender, RoutedEventArgs e) => UpdateWakePhrases(null);
+
+    private void UpdateWakePhrases(string[]? phrases)
+    {
+        settings = settings with { WakePhrases = phrases };
+        ApplyWakePhrases();
+        WakePhrasesStatus.Text = SaveSettings() ? "Обращения сохранены." :
+            "Обращения применены, но сохранить настройки не удалось.";
+    }
+
+    private bool TryStripVoiceWake(string text, out string rest) =>
+        CommandText.TryStripConfiguredWake(text, activeWakePhrases, out rest);
+
+    private string WithoutVoiceWake(string text) => TryStripVoiceWake(text, out string rest) ? rest : text;
 
     private string[] CurrentListeningPhrases => settings.ListeningPhrases is { Length: > 0 } phrases
         ? phrases : NikaVoice.DefaultListeningPhrases;
@@ -394,7 +470,15 @@ public partial class MainWindow : Window
     private void PreviewNikaVoice(object sender, RoutedEventArgs e) => PlayNikaListening();
 
     private bool PlayNikaListening() => nikaVoice.PlayListening(CurrentListeningPhrases,
-        NikaVoiceVolume.Value, duration => voice?.IgnorePlayback(duration));
+        NikaVoiceVolume.Value, (_, duration) => voice?.IgnorePlayback(duration));
+
+    private bool PlayVoiceWakeGreeting() => nikaVoice.PlayListening(CurrentListeningPhrases,
+        NikaVoiceVolume.Value, (phrase, duration) =>
+        {
+            wakeGreeting = phrase;
+            // The final transcript can arrive after the greeting audio has ended.
+            wakeGreetingUntil = Environment.TickCount64 + (long)duration.TotalMilliseconds + 2000;
+        });
 
     private void PreviewChime(object sender, RoutedEventArgs e)
     {
@@ -650,7 +734,7 @@ public partial class MainWindow : Window
 
     private void OpenRequest(object sender, RoutedEventArgs e) => ShowRequest();
 
-    private void ShowRequest(bool focus = true, bool greet = true)
+    private void ShowRequest(bool focus = true, bool playSignal = true)
     {
         if (request is null)
         {
@@ -658,12 +742,12 @@ public partial class MainWindow : Window
             request.ShowActivated = focus;
             request.Dismissed += CancelCommandQueue;
             request.Closed += (_, _) => { request = null; StopListening(); };
-            bool greeted = greet && NikaVoiceEnabled.IsChecked == true && PlayNikaListening();
+            bool greeted = focus && NikaVoiceEnabled.IsChecked == true && PlayNikaListening();
             if (greeted)
                 wakeUtterance = false;
             request.Show();
             SetAvatarListening(true);
-            if (!greeted && ChimeEnabled.IsChecked == true)
+            if (playSignal && !greeted && ChimeEnabled.IsChecked == true)
                 chime.Play(ChimeVolume.Value);
         }
         if (focus)
@@ -674,6 +758,8 @@ public partial class MainWindow : Window
 
     private void ArmListening()
     {
+        if (request is { AwaitingVolume: true })
+            return;
         SetAvatarListening(true);
         voiceDeadline = Environment.TickCount64 + 8000;
         listenTimeout.Stop();
@@ -800,17 +886,18 @@ public partial class MainWindow : Window
     private string PreferKnownCommand(string first, IReadOnlyList<string> alternatives)
     {
         if (request is null)
-            first = CommandText.PreferWakeTranscript(first, alternatives);
-        var primary = CommandText.Parse(first);
-        if (IsRecognizedMediaOrSequence(first) || IsKnownLaunch(primary))
+            first = CommandText.PreferWakeTranscript(first, alternatives, activeWakePhrases);
+        string primaryText = WithoutVoiceWake(first);
+        var primary = CommandText.Parse(primaryText);
+        if (IsRecognizedMediaOrSequence(primaryText) || IsKnownLaunch(primary))
             return first;
-        bool firstHasWake = CommandText.TryStripWake(first, out _);
-        foreach (string alternative in alternatives.Skip(1))
+        bool firstHasWake = TryStripVoiceWake(first, out _);
+        foreach (string alternative in alternatives)
         {
-            var parsed = CommandText.Parse(alternative);
+            var parsed = CommandText.Parse(WithoutVoiceWake(alternative));
             if (IsKnownLaunch(parsed) &&
                 (primary.Kind == CommandKind.Open || primary.Kind == CommandKind.StartGame) &&
-                CommandText.TryStripWake(alternative, out _) == firstHasWake)
+                TryStripVoiceWake(alternative, out _) == firstHasWake)
                 return alternative;
         }
         return first;
@@ -837,19 +924,31 @@ public partial class MainWindow : Window
     private async void HandleTranscript(string text, bool final, byte[]? audio, IReadOnlyList<string> alternatives)
     {
         text = CommandText.CleanTranscript(text);
-        if (final && commandQueue is not null && SpokenCommandQueue.IsCancellation(text))
+        string addressedText = WithoutVoiceWake(text);
+        if (final && commandQueue is not null && SpokenCommandQueue.IsCancellation(addressedText))
         {
             CancelCommandQueue();
+            return;
+        }
+        if (request is { AwaitingVolume: true } volumeRequest)
+        {
+            if (final)
+            {
+                if (NormalizeAppName(addressedText) is "отмена" or "отмени" or "стоп" or "стой")
+                    volumeRequest.CancelVolumeReply();
+                else
+                    volumeRequest.SubmitVolumeReply(addressedText, alternatives.Select(CommandText.CleanTranscript).Select(WithoutVoiceWake));
+            }
             return;
         }
         if (clarificationWindow is { } choice)
         {
             if (final)
-                choice.AcceptVoice(text);
+                choice.AcceptVoice(addressedText);
             return;
         }
         if (answerWindow is { } answer &&
-            NormalizeAppName(CommandText.TryStripWake(text, out string stop) ? stop : text)
+            NormalizeAppName(addressedText)
                 is "стоп" or "стой" or "никастоп" or "никастой")
         {
             answer.Close();
@@ -857,21 +956,28 @@ public partial class MainWindow : Window
         }
         if (commandRecognition is not null || commandQueue is not null)
             return;
-        bool wake = CommandText.TryStripWake(text, out string remainder);
+        bool wake = TryStripVoiceWake(text, out string remainder);
+        bool spokenWake = settings.VoiceWakeGreetingEnabled && NikaVoiceEnabled.IsChecked == true;
         if (wake)
         {
+            if (!wakeUtterance)
+            {
+                bool greeted = spokenWake && PlayVoiceWakeGreeting();
+                ShowRequest(focus: false, playSignal: remainder.Length == 0 && !greeted);
+            }
             wakeUtterance = true;
-            ShowRequest(focus: false, greet: remainder.Length == 0);
             text = remainder;
         }
         if (voiceDeadline <= Environment.TickCount64 || request is null)
             return;
+        string? greeting = Environment.TickCount64 < wakeGreetingUntil ? wakeGreeting : null;
+        text = CommandText.WithoutWakeGreeting(text, greeting);
         if (!final)
         {
             request.ShowTranscript(text);
             return;
         }
-        if (text.Length == 0 && (wake || audio is null || commandRecognizer is null))
+        if (text.Length == 0 && (wake || greeting is not null || audio is null || commandRecognizer is null))
         {
             if (wake || wakeUtterance)
             {
@@ -894,9 +1000,10 @@ public partial class MainWindow : Window
             {
                 string refined = await Task.Run(() => whisper.RecognizeAsync(audio, recognition.Token));
                 refined = CommandText.CleanTranscript(refined);
-                bool confirmedWake = CommandText.TryStripWake(refined, out string command);
+                bool confirmedWake = TryStripVoiceWake(refined, out string command);
                 if (confirmedWake)
                     refined = command;
+                refined = CommandText.WithoutWakeGreeting(refined, greeting);
                 if (string.IsNullOrWhiteSpace(refined) || (verifyWake && !confirmedWake))
                 {
                     if (!recognition.IsCancellationRequested)
@@ -967,7 +1074,7 @@ public partial class MainWindow : Window
             {
                 var installed = await Task.Run(SteamGames.ListInstalled);
                 var originalSequence = FindCommandSequence(text)?.Command;
-                var candidates = alternatives.Prepend(voskText).Select(CommandText.CleanTranscript)
+                var candidates = alternatives.Prepend(voskText).Select(CommandText.CleanTranscript).Select(WithoutVoiceWake)
                     .Where(candidate => FindCommandSequence(candidate)?.Command == originalSequence);
                 text = SteamGames.PreferInstalledTranscript(installed, text, candidates, settings.SteamGameAliases);
             }
@@ -975,6 +1082,11 @@ public partial class MainWindow : Window
             {
                 Debug.WriteLine(error.Message);
             }
+        }
+        else if (SpokenCommandQueue.Split(text).Length == 1)
+        {
+            var candidates = alternatives.Prepend(voskText).Select(CommandText.CleanTranscript).Select(WithoutVoiceWake).ToArray();
+            text = PreferMusicTrackTranscript(PreferMusicCategoryTranscript(text, candidates), candidates);
         }
         if (request == target)
             await target.SubmitTranscriptAsync(text);
@@ -1031,6 +1143,7 @@ public partial class MainWindow : Window
         if (commandQueue is not { IsCancellationRequested: false } queue)
             return;
         queue.Cancel();
+        request?.CancelVolumeReply();
         clarificationWindow?.Close();
         steamGamePicker?.Close();
         answerWindow?.Close();
@@ -1057,9 +1170,29 @@ public partial class MainWindow : Window
         {
             var commands = (settings.AppCommands ?? []).Where(item => item.Steps is { Length: > 0 }).ToArray();
             string? open = CommandText.GetExplicitOpenTarget(command);
-            var exact = MatchSequenceNames(commands, command, open, approximate: false);
+            var exact = MatchSequenceNames(commands, command, null, approximate: false);
             if (exact.Count > 1)
                 return await RunChosenSequenceAsync(exact, onMatched);
+            if (exact.Count == 0)
+            {
+                var phraseMatches = MatchCommandPhrases(commands, command);
+                if (phraseMatches.FirstOrDefault() is { } best)
+                {
+                    var tied = phraseMatches.TakeWhile(match => match.Specificity == best.Specificity).ToArray();
+                    var matched = tied.Length == 1 ? best :
+                        await ChooseAsync(tied, match => match.Command.Name, match => match.Query);
+                    if (matched is null)
+                        return null;
+                    onMatched(matched.Command);
+                    return await RunCommandStepsAsync(matched.Command.Steps!, matched.Query);
+                }
+            }
+            if (exact.Count == 0 && open is not null)
+            {
+                var openMatches = MatchSequenceNames(commands, command, open, approximate: false);
+                if (openMatches.Count > 1)
+                    return await RunChosenSequenceAsync(openMatches, onMatched);
+            }
             if (FindCommandSequence(command) is { } sequence)
             {
                 onMatched(sequence.Command);
@@ -1072,6 +1205,11 @@ public partial class MainWindow : Window
                     return await RunChosenSequenceAsync(similar, onMatched);
             }
         }
+        if (TryTelegramCommand(command, out string telegramMessage))
+        {
+            onMatched(null);
+            return await SendTelegramAsync(telegramMessage);
+        }
         if (ReminderCommand.TryParse(command, out _))
         {
             onMatched(null);
@@ -1081,6 +1219,11 @@ public partial class MainWindow : Window
         {
             onMatched(null);
             return await SwitchModeAsync(mode);
+        }
+        if (MusicRecognition.TryCommand(command, out string musicSource))
+        {
+            onMatched(null);
+            return StartMusicRecognition(musicSource);
         }
         command = ResolveMediaAlias(command, out AppCommand? mediaCommand);
         if (TryRecordingCommand(command, out var recordingAction, out string recordingArgument))
@@ -1110,9 +1253,13 @@ public partial class MainWindow : Window
             onMatched(mediaCommand);
             if (music.Action == MusicAction.Show)
                 ShowMusicPlayer();
-            return music.Action == MusicAction.Track
-                ? await PlayRequestedTrackAsync(music.Argument, showPlayer: false)
-                : MusicPlayer.Run(music.Action, music.Argument);
+            return music.Action switch
+            {
+                MusicAction.Track => await PlayRequestedTrackAsync(music.Argument, showPlayer: false),
+                MusicAction.Category => await PlayRequestedCategoryAsync(music.Argument, showPlayer: false),
+                MusicAction.Volume => await SetRequestedMusicVolumeAsync(music.Argument),
+                _ => MusicPlayer.Run(music.Action, music.Argument)
+            };
         }
         var overrides = (settings.AppCommands ?? []).Where(item => item.BuiltInCommand is not null).ToArray();
         string? openTarget = CommandText.GetExplicitOpenTarget(command);
@@ -1905,9 +2052,21 @@ public partial class MainWindow : Window
         reminders.Clear();
         scenarioLifetime.Cancel();
         steamGamePicker?.Close();
+        telegram?.Dispose();
         notifications.Dispose();
         if (recording is { } session)
-            (recordingStop ??= session.StopAsync()).GetAwaiter().GetResult();
+        {
+            try
+            {
+                (recordingStop ??= session.StopAsync()).GetAwaiter().GetResult();
+                session.WaitAsync().GetAwaiter().GetResult();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception
+                or InvalidOperationException or System.Runtime.InteropServices.COMException)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+        }
         CloseReplay();
         voiceGeneration++;
         listenTimeout.Stop();

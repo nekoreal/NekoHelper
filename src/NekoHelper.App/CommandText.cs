@@ -8,7 +8,8 @@ internal sealed record CommandSuggestion(string Label, string Command, bool Exec
 
 internal readonly record struct CommandText(CommandKind Kind, string Argument)
 {
-    private static readonly string[] WakePhrases = ["ника", "нико", "ник", "ниик", "никусь", "никуль", "никуля"];
+    private static readonly string[] DefaultWakeNames = ["ника", "нико", "ник", "ниик", "никусь", "никуль", "никуля"];
+    internal static IReadOnlyList<string> DefaultWakePhrases { get; } = Array.AsReadOnly(DefaultWakeNames);
     private static readonly string[] GamePhrases = ["запусти игру", "открой игру", "запускай игру"];
     private static readonly string[] SearchPhrases =
     [
@@ -110,21 +111,31 @@ internal readonly record struct CommandText(CommandKind Kind, string Argument)
         return new($"Загуглить «{preview}»", $"Загугли {query}", true);
     }
 
-    public static bool TryStripWake(string text, out string rest)
+    internal static string[] ReadWakePhrases(string text) =>
+        text.Split(['\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(PhraseKey).Where(phrase => phrase.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+
+    public static bool TryStripWake(string text, out string rest) => TryStripConfiguredWake(text, DefaultWakeNames, out rest);
+
+    internal static bool TryStripConfiguredWake(string text, string[] phrases, out string rest)
     {
         text = Clean(text);
-        if (TryPrefix(text, WakePhrases, out rest) ||
-            (TryPhrase(text, "эй", out string addressed) && TryPrefix(addressed, WakePhrases, out rest)))
+        string spoken = text.Replace('ё', 'е').Replace('Ё', 'Е');
+        if (TryPrefix(spoken, phrases, out rest) ||
+            (TryPhrase(spoken, "эй", out string addressed) && TryPrefix(addressed, phrases, out rest)))
+        {
+            rest = text[^rest.Length..];
             return true;
+        }
         rest = text;
         return false;
     }
 
-    internal static string PreferWakeTranscript(string first, IReadOnlyList<string> alternatives)
+    internal static string PreferWakeTranscript(string first, IReadOnlyList<string> alternatives, string[] phrases)
     {
-        if (TryStripWake(first, out _))
+        if (TryStripConfiguredWake(first, phrases, out _))
             return first;
-        return alternatives.FirstOrDefault(candidate => TryStripWake(candidate, out _)) ?? first;
+        return alternatives.FirstOrDefault(candidate => TryStripConfiguredWake(candidate, phrases, out _)) ?? first;
     }
 
     public static string? GetExplicitOpenTarget(string text)
@@ -208,6 +219,17 @@ internal readonly record struct CommandText(CommandKind Kind, string Argument)
 
     internal static string CleanTranscript(string text) =>
         Regex.Replace(Regex.Replace(text, @"(?<!\w)\.|\.(?!\w)|(?<!\d),|,(?!\d)", " "), @"\s+", " ").Trim();
+
+    internal static string WithoutWakeGreeting(string text, string? greeting)
+    {
+        if (greeting is null)
+            return text;
+        if (TryPhrase(text, greeting, out string rest))
+            return rest;
+        if (greeting == NikaVoice.OriginalListeningPhrase && TryPhrase(text, "Я слушаю", out rest))
+            return rest;
+        return text;
+    }
 
     private static string Clean(string text) => text.Trim();
 

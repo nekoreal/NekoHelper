@@ -27,6 +27,21 @@
         </DockPanel>
         <TextBlock x:Name="PreviewStatus" Text="Подготавливаю видео…" Foreground="#BFC1C9" Margin="0,5,0,0" TextWrapping="Wrap" />
       </StackPanel>
+      <DockPanel x:Name="MarkerPanel" DockPanel.Dock="Right" Width="170" Margin="10,0,0,0" Visibility="Collapsed"
+                 IsEnabled="False">
+        <TextBlock Text="Метки" FontSize="14" DockPanel.Dock="Top" Margin="0,0,0,7" />
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <ItemsControl x:Name="MarkerChoices">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Button Click="SeekMarker" Margin="0,0,4,4" HorizontalContentAlignment="Left" ToolTip="{Binding Display}">
+                  <TextBlock Text="{Binding Display}" TextWrapping="Wrap" />
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </DockPanel>
       <Border Background="#141518" CornerRadius="8" ClipToBounds="True">
         <MediaElement x:Name="ReplayMedia" Stretch="Uniform" ScrubbingEnabled="True" LoadedBehavior="Manual" UnloadedBehavior="Close"
                       MediaOpened="MediaOpened" MediaEnded="MediaEnded" MediaFailed="MediaFailed" />

@@ -12,15 +12,22 @@ internal sealed class AnswerWindow : Window
 {
     private readonly DispatcherTimer timer = new();
     private readonly TextBox body;
+    private readonly Button actionButton;
+    private readonly TextBlock status = new() { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap,
+        Margin = new Thickness(0, 0, 0, 6), Foreground = Brushes.LightGray };
+    private readonly WrapPanel actions = new();
     private readonly WrapPanel photos = new() { Margin = new Thickness(0, 8, 0, 0) };
     private Window? photoViewer;
 
-    public AnswerWindow(Action openResults)
+    public bool KeepOpenOnAction { get; init; }
+
+    public AnswerWindow(Action openResults, string actionLabel = "Открыть результаты Google",
+        string initialText = "Ищу короткий ответ…", bool compact = false)
     {
         var area = SystemParameters.WorkArea;
         Title = "Ответ Ники";
         Width = Math.Min(430, area.Width - 24);
-        Height = Math.Min(390, area.Height - 24);
+        Height = Math.Min(compact ? 180 : 390, area.Height - 24);
         Left = area.Right - Width - 12;
         Top = area.Top + 12;
         WindowStyle = WindowStyle.None;
@@ -35,7 +42,7 @@ internal sealed class AnswerWindow : Window
         Resources[typeof(Button)] = CreateButtonStyle();
         var panel = new DockPanel { Margin = new Thickness(14) };
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var close = new Button { Content = "×", Width = 32, ToolTip = "Закрыть и остановить чтение" };
+        var close = new Button { Content = "×", Width = 32, ToolTip = compact ? "Закрыть" : "Закрыть и остановить чтение" };
         close.Click += (_, _) => Close();
         DockPanel.SetDock(close, Dock.Right);
         header.Children.Add(close);
@@ -46,13 +53,25 @@ internal sealed class AnswerWindow : Window
         header.Children.Add(new TextBlock { Text = "Ника", FontSize = 18 });
         DockPanel.SetDock(header, Dock.Top);
         panel.Children.Add(header);
-        var results = new Button { Content = "Открыть результаты Google", Margin = new Thickness(0, 10, 0, 0) };
-        results.Click += (_, _) => { Close(); openResults(); };
-        DockPanel.SetDock(results, Dock.Bottom);
-        panel.Children.Add(results);
+        DockPanel.SetDock(status, Dock.Top);
+        panel.Children.Add(status);
+        actionButton = new Button
+        {
+            Content = actionLabel, Margin = new Thickness(0, 10, 6, 0),
+            Visibility = compact ? Visibility.Collapsed : Visibility.Visible
+        };
+        actionButton.Click += (_, _) =>
+        {
+            if (!KeepOpenOnAction)
+                Close();
+            openResults();
+        };
+        actions.Children.Add(actionButton);
+        DockPanel.SetDock(actions, Dock.Bottom);
+        panel.Children.Add(actions);
         body = new TextBox
         {
-            Text = "Ищу короткий ответ…", TextWrapping = TextWrapping.Wrap, FontSize = 15,
+            Text = initialText, TextWrapping = TextWrapping.Wrap, FontSize = 15,
             IsReadOnly = true, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
             Foreground = Brushes.WhiteSmoke, Padding = new Thickness(0, 3, 4, 3)
         };
@@ -70,9 +89,27 @@ internal sealed class AnswerWindow : Window
         Closed += (_, _) => timer.Stop();
     }
 
+    public Button AddSecondaryAction(Action<Button> action)
+    {
+        var button = new Button { Margin = new Thickness(0, 10, 6, 0) };
+        button.Click += (_, _) => action(button);
+        actions.Children.Add(button);
+        return button;
+    }
+
+    public void SetActionVisible(bool visible) =>
+        actionButton.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+
+    public void SetStatus(string text)
+    {
+        status.Text = text;
+        status.Visibility = Visibility.Visible;
+    }
+
     public void SetAnswer(string text, IReadOnlyList<string> images)
     {
         body.Text = text;
+        photos.Children.Clear();
         foreach (string entry in images)
         {
             var parts = entry.Split('\n', 2);

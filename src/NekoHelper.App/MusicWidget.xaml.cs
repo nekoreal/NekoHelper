@@ -175,7 +175,7 @@ public partial class MusicWidget : UserControl, IDisposable
         MusicAction.Stop => Stop(),
         MusicAction.Next => Move(1),
         MusicAction.Previous => Move(-1),
-        MusicAction.Category => ChooseCategory(argument),
+
         MusicAction.Track => PlayTrackByName(argument),
         MusicAction.Volume => SetVolume(argument),
         MusicAction.Louder => ChangeVolumeBy(0.1),
@@ -199,16 +199,14 @@ public partial class MusicWidget : UserControl, IDisposable
             available.FirstOrDefault();
     }
 
-    private string? ChooseCategory(string name)
+    internal string? PlayCategory(MusicFolder folder)
     {
-        var matches = AppCommandNames.MatchByName(CategoryPicker.Items.OfType<Category>(), item => item.Name, name, allowApproximate: true);
-        if (matches.Count != 1)
-            return matches.Count == 0 ? $"Не нашла музыкальную категорию «{name}»." :
-                $"Уточни категорию: {string.Join(", ", matches.Select(item => item.Name))}.";
+        if (CategoryPicker.Items.OfType<Category>().FirstOrDefault(item => item.Folder == folder.Path) is not { } selected)
+            return "Эта музыкальная категория больше недоступна.";
         updating = true;
-        try { CategoryPicker.SelectedItem = matches[0]; }
+        try { CategoryPicker.SelectedItem = selected; }
         finally { updating = false; }
-        SelectCategory(matches[0], false);
+        SelectCategory(selected, false);
         return Play();
     }
 
@@ -432,8 +430,11 @@ public partial class MusicWidget : UserControl, IDisposable
         return track is null ? $"Не нашла трек «{query}» в музыкальной библиотеке." : PlayTrack(track);
     }
 
-    internal LocalMusicTrack[] FindTrackOptions(string query) =>
-        MusicTrackMatch.Options(LibraryTracks.Where(track => File.Exists(track.Path)), query, category?.Folder);
+    internal LocalMusicTrack[] AvailableTracks() => LibraryTracks.Where(track => File.Exists(track.Path)).ToArray();
+
+    internal (LocalMusicTrack? Automatic, LocalMusicTrack[] Suggestions) ResolveTrack(
+        IReadOnlyList<LocalMusicTrack> tracks, string query, IReadOnlyDictionary<string, string>? aliases = null) =>
+        MusicTrackMatch.Resolve(tracks, query, category?.Folder, aliases);
 
     internal string? PlayTrack(LocalMusicTrack track)
     {

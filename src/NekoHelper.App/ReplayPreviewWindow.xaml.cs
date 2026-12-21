@@ -11,7 +11,7 @@ internal partial class ReplayPreviewWindow : Window
 {
     private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromMilliseconds(150) };
     private readonly CancellationTokenSource preparation = new();
-    private readonly Func<string, bool> rememberRename;
+    private readonly Func<string, bool>? rememberRename;
     private string? previewPath;
     private bool preparing;
     private bool closed;
@@ -20,12 +20,19 @@ internal partial class ReplayPreviewWindow : Window
 
     internal string CurrentFile { get; private set; }
 
-    internal ReplayPreviewWindow(string file, Func<string, bool> rememberRename)
+    internal ReplayPreviewWindow(string file, Func<string, bool>? rememberRename, IReadOnlyList<RecordingMarker>? markers = null)
     {
         InitializeComponent();
         CurrentFile = file;
         this.rememberRename = rememberRename;
         ReplayTitle.Text = Path.GetFileNameWithoutExtension(file);
+        if (markers is { Count: > 0 })
+        {
+            Title = "Запись с метками";
+            MarkerChoices.ItemsSource = markers;
+            MarkerPanel.Visibility = Visibility.Visible;
+        }
+        RenameButton.Visibility = rememberRename is null ? Visibility.Collapsed : Visibility.Visible;
         clock.Tick += (_, _) => UpdatePosition();
     }
 
@@ -55,7 +62,7 @@ internal partial class ReplayPreviewWindow : Window
             if (closed)
                 CleanupPreview();
             else
-                RenameButton.IsEnabled = true;
+                RenameButton.IsEnabled = rememberRename is not null;
         }
     }
 
@@ -64,10 +71,20 @@ internal partial class ReplayPreviewWindow : Window
         if (!ReplayMedia.NaturalDuration.HasTimeSpan)
             return;
         Timeline.Maximum = ReplayMedia.NaturalDuration.TimeSpan.TotalSeconds;
-        Timeline.IsEnabled = PlayButton.IsEnabled = true;
+        Timeline.IsEnabled = PlayButton.IsEnabled = MarkerPanel.IsEnabled = true;
         SetPlaying(true);
         UpdatePosition();
         PreviewStatus.Text = "";
+    }
+
+    private void SeekMarker(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: RecordingMarker marker } || !Timeline.IsEnabled)
+            return;
+        ReplayMedia.Position = TimeSpan.FromSeconds(Math.Clamp(marker.Position.TotalSeconds, 0, Timeline.Maximum));
+        ReplayMedia.Play();
+        SetPlaying(true);
+        UpdatePosition();
     }
 
     private void MediaEnded(object sender, RoutedEventArgs e)
@@ -79,7 +96,7 @@ internal partial class ReplayPreviewWindow : Window
     private void MediaFailed(object sender, ExceptionRoutedEventArgs e)
     {
         SetPlaying(false);
-        Timeline.IsEnabled = PlayButton.IsEnabled = false;
+        Timeline.IsEnabled = PlayButton.IsEnabled = MarkerPanel.IsEnabled = false;
         PreviewStatus.Text = "Windows не смогла воспроизвести видео. Файл можно открыть через папку записей.";
     }
 
@@ -152,7 +169,7 @@ internal partial class ReplayPreviewWindow : Window
             CurrentFile = ReplayFiles.Rename(CurrentFile, NameInput.Text);
             ReplayTitle.Text = Path.GetFileNameWithoutExtension(CurrentFile);
             RenameRow.Visibility = Visibility.Collapsed;
-            PreviewStatus.Text = rememberRename(Path.GetFileName(CurrentFile)) ? "Имя сохранено." :
+            PreviewStatus.Text = rememberRename?.Invoke(Path.GetFileName(CurrentFile)) == true ? "Имя сохранено." :
                 "Файл переименован. Не удалось записать новое имя в настройки.";
         }
         catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException)

@@ -1,0 +1,427 @@
+using System.Diagnostics;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using TL;
+using WTelegram;
+
+namespace NekoHelper.App;
+
+public partial class MainWindow
+{
+    private const string TelegramCommand = "напиши в телеграм";
+    private const string TelegramFormat = "Укажи @имя: сообщение или «Избранное: сообщение».";
+    private static readonly string TelegramFolder = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "Telegram");
+    private static readonly string TelegramProfilePath = Path.Combine(TelegramFolder, "profile.dat");
+    private static readonly string TelegramSessionPath = Path.Combine(TelegramFolder, "session.dat");
+
+    private sealed record TelegramProfile(string ApiId, string ApiHash, string Phone, string SessionKey);
+    private Client? telegram;
+    private string? telegramLoginStep;
+    private bool telegramAuthenticated;
+    private bool telegramBusy;
+
+    private void OpenTelegramCredentials(object sender, RoutedEventArgs e) =>
+        Process.Start(new ProcessStartInfo("https://my.telegram.org/apps") { UseShellExecute = true });
+
+    private async void ConnectTelegram(object sender, RoutedEventArgs e)
+    {
+        if (telegramBusy)
+            return;
+        SetTelegramBusy(true);
+        try
+        {
+            string? answer = null;
+            if (telegram is null)
+            {
+                var profile = ReadTelegramProfile();
+                if (profile is null)
+                {
+                    string phone = Regex.Replace(TelegramPhone.Text, @"[ ()-]", "");
+                    string hash = TelegramApiHash.Password.Trim();
+                    if (!int.TryParse(TelegramApiId.Text, out int apiId) || apiId <= 0 ||
+                        !Regex.IsMatch(hash, @"\A[0-9a-fA-F]{32}\z") || !Regex.IsMatch(phone, @"\A\+[1-9][0-9]{6,14}\z"))
+                    {
+                        TelegramStatus.Text = "Проверь API ID, API hash и номер в международном формате.";
+                        return;
+                    }
+                    profile = new(apiId.ToString(System.Globalization.CultureInfo.InvariantCulture), hash, phone,
+                        Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
+                    Directory.CreateDirectory(TelegramFolder);
+                    WriteTelegramProfile(profile);
+                    TelegramApiHash.Clear();
+                    TelegramPhone.Clear();
+                    TelegramApiId.Clear();
+                }
+                telegram = CreateTelegramClient(profile);
+                answer = profile.Phone;
+            }
+            else if (telegramLoginStep is not null)
+            {
+                answer = TelegramLoginValue.Password;
+                TelegramLoginValue.Clear();
+                if (string.IsNullOrWhiteSpace(answer))
+                    return;
+            }
+            else if (!telegramAuthenticated)
+                answer = ReadTelegramProfile()?.Phone;
+
+            if (!telegramAuthenticated)
+                ApplyTelegramLoginStep(await telegram.Login(answer));
+            else
+                TelegramStatus.Text = "Аккаунт подключён.";
+        }
+        catch (Exception error) when (error is TL.RpcException or WTelegram.WTException or IOException or
+                                      CryptographicException or JsonException or System.Net.Sockets.SocketException or TimeoutException)
+        {
+            TelegramStatus.Text = error is TL.RpcException rpc ? TelegramError(rpc) :
+                "Не удалось подключить Telegram. Проверь сеть или сбрось подключение и попробуй снова.";
+        }
+        finally { SetTelegramBusy(false); }
+    }
+
+    private async void DisconnectTelegram(object sender, RoutedEventArgs e)
+    {
+        if (telegramBusy)
+            return;
+        SetTelegramBusy(true);
+        try
+        {
+            var profile = ReadTelegramProfile();
+            if (profile is not null)
+            {
+                telegram ??= CreateTelegramClient(profile);
+                if (telegramAuthenticated || (telegramLoginStep is null && await telegram.Login(profile.Phone) is null))
+                    await telegram.Auth_LogOut();
+            }
+            TelegramStatus.Text = "Telegram отключён.";
+        }
+        catch (Exception)
+        {
+            TelegramStatus.Text = "Локальное подключение удалено. Активную сессию можно завершить в Telegram → Устройства.";
+        }
+        finally
+        {
+            telegram?.Dispose();
+            telegram = null;
+            try
+            {
+                File.Delete(TelegramSessionPath);
+                File.Delete(TelegramProfilePath);
+            }
+            catch (IOException)
+            {
+                TelegramStatus.Text = "Не удалось удалить файлы подключения Telegram.";
+            }
+            telegramLoginStep = null;
+            telegramAuthenticated = false;
+            TelegramLoginLabel.Visibility = Visibility.Collapsed;
+            TelegramLoginValue.Visibility = Visibility.Collapsed;
+            TelegramLoginValue.Clear();
+            TelegramConnectButton.Content = "Подключить";
+            SetTelegramBusy(false);
+        }
+    }
+
+    private static TelegramProfile? ReadTelegramProfile() => File.Exists(TelegramProfilePath)
+        ? JsonSerializer.Deserialize<TelegramProfile>(
+            ProtectedData.Unprotect(File.ReadAllBytes(TelegramProfilePath), null, DataProtectionScope.CurrentUser))
+        : null;
+
+    private static void WriteTelegramProfile(TelegramProfile profile)
+    {
+        string temporaryPath = TelegramProfilePath + ".tmp";
+        File.WriteAllBytes(temporaryPath, ProtectedData.Protect(
+            JsonSerializer.SerializeToUtf8Bytes(profile), null, DataProtectionScope.CurrentUser));
+        File.Move(temporaryPath, TelegramProfilePath, overwrite: true);
+    }
+
+    private static Client CreateTelegramClient(TelegramProfile profile)
+    {
+        Helpers.Log = (_, _) => { };
+        return new Client(key => key switch
+        {
+            "api_id" => profile.ApiId,
+            "api_hash" => profile.ApiHash,
+            "session_pathname" => TelegramSessionPath,
+            "session_key" => profile.SessionKey,
+            _ => null!
+        });
+    }
+
+    private void SetTelegramBusy(bool busy)
+    {
+        telegramBusy = busy;
+        TelegramConnectButton.IsEnabled = !busy;
+        TelegramDisconnectButton.IsEnabled = !busy;
+    }
+
+    private void ApplyTelegramLoginStep(string? step)
+    {
+        telegramLoginStep = step;
+        telegramAuthenticated = step is null;
+        string? prompt = step switch
+        {
+            "verification_code" => "Код входа из Telegram",
+            "password" => "Пароль двухэтапной аутентификации",
+            "email" => "Адрес e-mail для входа",
+            "email_verification_code" => "Код из письма Telegram",
+            _ => null
+        };
+        TelegramLoginLabel.Text = prompt;
+        TelegramLoginLabel.Visibility = prompt is null ? Visibility.Collapsed : Visibility.Visible;
+        TelegramLoginValue.Visibility = TelegramLoginLabel.Visibility;
+        TelegramConnectButton.Content = prompt is null ? "Подключить" : "Продолжить";
+        TelegramStatus.Text = telegramAuthenticated ? "Аккаунт подключён." : prompt is null
+            ? "Для этого аккаунта Telegram запросил неподдерживаемый шаг входа. Используй существующий аккаунт."
+            : "Заполни поле и нажми «Продолжить».";
+        if (prompt is not null)
+            TelegramLoginValue.Focus();
+    }
+
+    private static bool TryTelegramCommand(string input, out string argument)
+    {
+        argument = "";
+        return NormalizeAppName(input) == NormalizeAppName(TelegramCommand) ||
+            TryCommandTail(input, TelegramCommand, out argument);
+    }
+
+    private static bool TryTelegramMessage(string input, out string recipient, out string message)
+    {
+        var match = Regex.Match(input.Trim(),
+            @"\A(?<recipient>@[a-z0-9_]{1,32}|избранное)(?:\s*:\s*|\s+)(?<message>[\s\S]+)\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        recipient = match.Groups["recipient"].Value;
+        message = match.Groups["message"].Value.Trim();
+        return match.Success && message.Length is > 0 and <= 4096;
+    }
+
+    private async Task<string?> EnsureTelegramConnectedAsync()
+    {
+        if (telegramAuthenticated)
+            return null;
+        var profile = ReadTelegramProfile();
+        if (profile is null || telegramLoginStep is not null || !File.Exists(TelegramSessionPath))
+            return "Сначала подключи аккаунт в настройках Telegram.";
+        telegram ??= CreateTelegramClient(profile);
+        telegramAuthenticated = await telegram.Login(profile.Phone) is null;
+        return telegramAuthenticated ? null : "Сессия истекла. Заверши вход в настройках Telegram.";
+    }
+
+    private static bool IsTelegramGroup(ChatBase chat) => chat.IsActive && !chat.IsChannel && chat is Chat or Channel;
+
+    private async Task<ChatBase[]> GetTelegramGroupsAsync()
+    {
+        var dialogs = await telegram!.Messages_GetAllDialogs();
+        return dialogs.chats.Values.Where(IsTelegramGroup).ToArray();
+    }
+
+    private sealed record TelegramGroupOption(TelegramGroupTarget Target, string Label);
+
+    private async Task<TelegramGroupTarget?> PickTelegramGroupAsync(Action<string> status)
+    {
+        if (telegramBusy)
+        {
+            status("Telegram уже выполняет другое действие.");
+            return null;
+        }
+        SetTelegramBusy(true);
+        try
+        {
+            status("Загружаю группы Telegram…");
+            if (await EnsureTelegramConnectedAsync() is { } problem)
+            {
+                status(problem);
+                return null;
+            }
+
+            long account = telegram!.UserId;
+            var groups = await GetTelegramGroupsAsync();
+            if (groups.Length == 0)
+            {
+                status("В этом аккаунте нет доступных групп.");
+                return null;
+            }
+            var options = groups.GroupBy(chat => chat.Title, StringComparer.CurrentCultureIgnoreCase)
+                .SelectMany(group => group.Select(chat => new TelegramGroupOption(
+                    new TelegramGroupTarget(account, chat.ID, chat is Channel, chat.Title),
+                    group.Count() == 1 ? chat.Title : $"{chat.Title} · ID {chat.ID}")))
+                .OrderBy(group => group.Label, StringComparer.CurrentCultureIgnoreCase)
+                .ToArray();
+
+            status("");
+            var select = new Button { Content = "Выбрать", IsEnabled = false, Margin = new Thickness(0, 0, 8, 0) };
+            var cancel = new Button { Content = "Отмена", IsCancel = true };
+            var search = new TextBox { Margin = new Thickness(0, 0, 0, 8) };
+            var list = new ListBox { ItemsSource = options, DisplayMemberPath = nameof(TelegramGroupOption.Label) };
+            var footer = new StackPanel { Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+            footer.Children.Add(select);
+            footer.Children.Add(cancel);
+            var panel = new DockPanel { Margin = new Thickness(14) };
+            var label = new TextBlock { Text = "Название группы", Margin = new Thickness(0, 0, 0, 6) };
+            DockPanel.SetDock(label, Dock.Top);
+            DockPanel.SetDock(search, Dock.Top);
+            DockPanel.SetDock(footer, Dock.Bottom);
+            panel.Children.Add(label);
+            panel.Children.Add(search);
+            panel.Children.Add(footer);
+            panel.Children.Add(list);
+
+            var window = new Window
+            {
+                Title = "Выбрать группу Telegram", Width = 460, Height = 360, Owner = IsVisible ? this : null,
+                ShowInTaskbar = false, Topmost = true, Content = panel,
+                WindowStartupLocation = IsVisible ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+                Background = Background, Foreground = Foreground
+            };
+            search.TextChanged += (_, _) => list.ItemsSource = options.Where(
+                option => option.Label.Contains(search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase)).ToArray();
+            list.SelectionChanged += (_, _) => select.IsEnabled = list.SelectedItem is TelegramGroupOption;
+            select.Click += (_, _) => window.DialogResult = true;
+            list.MouseDoubleClick += (_, e) =>
+            {
+                if ((e.OriginalSource as DependencyObject) is { } source &&
+                    ItemsControl.ContainerFromElement(list, source) is ListBoxItem)
+                    window.DialogResult = true;
+            };
+            window.Loaded += (_, _) => search.Focus();
+            if (window.ShowDialog() == true && list.SelectedItem is TelegramGroupOption choice)
+                return choice.Target;
+            status("Выбор группы отменён.");
+            return null;
+        }
+        catch (TL.RpcException error)
+        {
+            if (error.Code == 401)
+                telegramAuthenticated = false;
+            status(TelegramError(error));
+            return null;
+        }
+        catch (Exception)
+        {
+            status("Не удалось загрузить группы. Проверь сеть и подключение Telegram.");
+            return null;
+        }
+        finally { SetTelegramBusy(false); }
+    }
+
+    private async Task<string?> SendTelegramAsync(string input, TelegramGroupTarget? group = null)
+    {
+        string recipient = "";
+        string message = input.Trim();
+        if (group is null && !TryTelegramMessage(input, out recipient, out message))
+            return TelegramFormat + " До 4096 символов.";
+        if (message.Length is 0 or > 4096)
+            return "Введи текст сообщения до 4096 символов.";
+        if (telegramBusy)
+            return "Telegram уже выполняет другое действие.";
+
+        SetTelegramBusy(true);
+        bool sending = false;
+        try
+        {
+            if (await EnsureTelegramConnectedAsync() is { } problem)
+                return problem;
+
+            InputPeer peer = new InputPeerSelf();
+            string destination = "Избранное";
+            if (group is not null)
+            {
+                if (group.AccountId != telegram!.UserId)
+                    return "Группа выбрана для другого аккаунта Telegram. Выбери её заново в действии.";
+                var chats = await GetTelegramGroupsAsync();
+                var chat = chats.FirstOrDefault(chat => chat.ID == group.Id && (chat is Channel) == group.IsSupergroup);
+                if (chat is null)
+                    return "Группа больше недоступна. Проверь участие в ней или выбери другую группу.";
+                peer = chat;
+                destination = "Группа «" + chat.Title + "»";
+                if (chats.Count(other => string.Equals(other.Title, chat.Title, StringComparison.CurrentCultureIgnoreCase)) > 1)
+                    destination += $" · ID {chat.ID}";
+            }
+            else if (recipient.StartsWith('@'))
+            {
+                var resolved = await telegram!.Contacts_ResolveUsername(recipient[1..]);
+                if (resolved.User is not { } user)
+                    return "По этому имени не найден личный чат.";
+                peer = user;
+                destination = $"{user.first_name} {user.last_name}".Trim() + $" ({recipient})";
+            }
+
+            if (!ConfirmTelegramMessage(destination, message))
+                return "Отправка отменена.";
+
+            sending = true;
+            await telegram!.SendMessageAsync(peer, message);
+            return null;
+        }
+        catch (TL.RpcException error)
+        {
+            if (error.Code == 401)
+                telegramAuthenticated = false;
+            return TelegramError(error);
+        }
+        catch (Exception)
+        {
+            return sending ? "Telegram не подтвердил доставку. Проверь чат перед повторной отправкой."
+                : "Не удалось подключиться к Telegram. Проверь сеть и настройки аккаунта.";
+        }
+        finally { SetTelegramBusy(false); }
+    }
+
+    private static bool ConfirmTelegramMessage(string recipient, string message)
+    {
+        var close = new System.Windows.Controls.Button { Content = "Отмена", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
+        var send = new System.Windows.Controls.Button { Content = "Отправить" };
+        var footer = new System.Windows.Controls.StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 12, 0, 0)
+        };
+        footer.Children.Add(close);
+        footer.Children.Add(send);
+        var panel = new System.Windows.Controls.DockPanel { Margin = new Thickness(16) };
+        var title = new System.Windows.Controls.TextBlock
+        {
+            Text = recipient, FontSize = 17, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12)
+        };
+        System.Windows.Controls.DockPanel.SetDock(title, System.Windows.Controls.Dock.Top);
+        System.Windows.Controls.DockPanel.SetDock(footer, System.Windows.Controls.Dock.Bottom);
+        panel.Children.Add(title);
+        panel.Children.Add(footer);
+        panel.Children.Add(new System.Windows.Controls.TextBox
+        {
+            Text = message, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto
+        });
+        var window = new Window
+        {
+            Title = "Отправить сообщение в Telegram?", Width = 460, Height = 300, Topmost = true,
+            WindowStartupLocation = WindowStartupLocation.CenterScreen, Content = panel,
+            Background = (System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString("#272930")!,
+            Foreground = System.Windows.Media.Brushes.White
+        };
+        send.Click += (_, _) => window.DialogResult = true;
+        window.Loaded += (_, _) => close.Focus();
+        return window.ShowDialog() == true;
+    }
+
+    private static string TelegramError(TL.RpcException error) => error.Message switch
+    {
+        "API_ID_INVALID" => "Telegram не принял API ID или API hash. Сбрось подключение и проверь данные.",
+        "PHONE_NUMBER_INVALID" => "Telegram не принял номер. Сбрось подключение и проверь номер.",
+        "PHONE_CODE_INVALID" or "EMAIL_VERIFY_EXPIRED" or "CODE_INVALID" => "Telegram не принял код. Проверь его и попробуй снова.",
+        "PHONE_CODE_EXPIRED" => "Код входа истёк. Сбрось подключение и запроси новый.",
+        "PASSWORD_HASH_INVALID" => "Пароль двухэтапной аутентификации неверный.",
+        "USERNAME_INVALID" or "USERNAME_NOT_OCCUPIED" => "Telegram не нашёл этот @username.",
+        "CHAT_WRITE_FORBIDDEN" or "CHAT_SEND_PLAIN_FORBIDDEN" or "USER_BANNED_IN_CHANNEL" => "Telegram не разрешает отправлять сообщения в эту группу.",
+        _ when error.Code == 401 => "Сессия Telegram недействительна. Подключи аккаунт заново.",
+        _ when error.Code == 420 => "Telegram ограничил частоту запросов. Попробуй позже.",
+        _ => "Telegram отклонил запрос. Проверь аккаунт и разрешения чата."
+    };
+}

@@ -11,6 +11,9 @@ public partial class RequestWindow : Window
     private bool submitting;
     private bool suppressSuggestions;
     private bool closed;
+    private TaskCompletionSource<int?>? volumeReply;
+    internal bool AwaitingVolume => volumeReply is not null;
+    internal const string VolumePrompt = "Назови число от 0 до 100 или введи его и нажми Enter.";
 
     internal RequestWindow(Func<string, Task<string?>> execute, Func<string, IReadOnlyList<CommandSuggestion>> suggest)
     {
@@ -35,8 +38,11 @@ public partial class RequestWindow : Window
         HideSuggestions();
     }
 
-    public void ShowListening(bool listening) => Status.Text = listening
-        ? "Слушаю команду…" : "Enter — выполнить · Esc — закрыть";
+    public void ShowListening(bool listening)
+    {
+        if (!AwaitingVolume)
+            Status.Text = listening ? "Слушаю команду…" : "Enter — выполнить · Esc — закрыть";
+    }
 
     public void ShowVoiceStatus(string text) => Status.Text = text;
 
@@ -45,6 +51,41 @@ public partial class RequestWindow : Window
         ShowTranscript(text);
         return SubmitAsync();
     }
+
+    internal async Task<int?> AskVolumeAsync()
+    {
+        if (closed || volumeReply is not null)
+            return null;
+
+        var response = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        volumeReply = response;
+        SetInput(string.Empty);
+        HideSuggestions();
+        Status.Text = VolumePrompt;
+        try { return await response.Task; }
+        finally { volumeReply = null; }
+    }
+
+    internal void SubmitVolumeReply(string text, IEnumerable<string>? alternatives = null)
+    {
+        if (volumeReply is not { Task.IsCompleted: false } response)
+            return;
+
+        if (MusicCommand.ReadVolumeReply(text) is int value)
+        {
+            response.TrySetResult(value);
+            return;
+        }
+
+        var values = (alternatives ?? []).Select(MusicCommand.ReadVolumeReply)
+            .OfType<int>().Distinct().Take(2).ToArray();
+        if (values.Length == 1)
+            response.TrySetResult(values[0]);
+        else if (!string.IsNullOrWhiteSpace(text))
+            Status.Text = VolumePrompt;
+    }
+
+    internal void CancelVolumeReply() => volumeReply?.TrySetResult(null);
 
     internal event Action? Dismissed;
 
@@ -75,7 +116,9 @@ public partial class RequestWindow : Window
         if (e.Key != Key.Enter)
             return;
         e.Handled = true;
-        if (Suggestions.SelectedItem is CommandSuggestion suggestion)
+        if (AwaitingVolume)
+            SubmitVolumeReply(CommandInput.Text);
+        else if (Suggestions.SelectedItem is CommandSuggestion suggestion)
             await ApplySuggestionAsync(suggestion);
         else
             await SubmitAsync();
@@ -83,7 +126,7 @@ public partial class RequestWindow : Window
 
     private void UpdateSuggestions(object sender, TextChangedEventArgs e)
     {
-        if (suppressSuggestions || Suggestions is null)
+        if (suppressSuggestions || AwaitingVolume || Suggestions is null)
             return;
         if (SpokenCommandQueue.Split(CommandInput.Text).Length > 1)
         {
@@ -155,6 +198,7 @@ public partial class RequestWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         closed = true;
+        CancelVolumeReply();
         base.OnClosed(e);
     }
 }

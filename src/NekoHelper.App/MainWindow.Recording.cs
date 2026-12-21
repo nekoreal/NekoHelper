@@ -34,6 +34,12 @@ public partial class MainWindow
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             RecordingAppLevels = levels
         };
+        RecordingCursor.IsChecked = settings.CaptureRecordingCursor;
+        RecordingFrameRate.ItemsSource = new[] { 30, 60 };
+        RecordingFrameRate.SelectedItem = settings.RecordingFramesPerSecond == 60 ? 60 : 30;
+        RecordingCodecInput.ItemsSource = RecordingCodec.All;
+        RecordingCodecInput.SelectedItem = RecordingCodec.All.FirstOrDefault(codec => codec.Encoder == settings.RecordingCodec)
+            ?? RecordingCodec.All[0];
         RecordingQuality.ItemsSource = RecordingPreset.All;
         RecordingQuality.SelectedIndex = Math.Clamp(settings.RecordingQuality, 0, RecordingPreset.All.Length - 1);
         RecordingMicrophoneLevel.Value = RecordingMix.Clamp(settings.RecordingMicrophoneLevel);
@@ -229,6 +235,34 @@ public partial class MainWindow
         };
     }
 
+    private RecordingCodec SelectedRecordingCodec => RecordingCodecInput.SelectedItem as RecordingCodec ?? RecordingCodec.All[0];
+
+    private void RecordingCodecChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded)
+            return;
+        settings = settings with { RecordingCodec = SelectedRecordingCodec.Encoder };
+        ScheduleRecordingSettingsSave();
+    }
+
+    private int SelectedFrameRate => RecordingFrameRate.SelectedItem is 60 ? 60 : 30;
+
+    private void RecordingFrameRateChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded)
+            return;
+        settings = settings with { RecordingFramesPerSecond = SelectedFrameRate };
+        ScheduleRecordingSettingsSave();
+    }
+
+    private void RecordingCursorChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded)
+            return;
+        settings = settings with { CaptureRecordingCursor = RecordingCursor.IsChecked == true };
+        ScheduleRecordingSettingsSave();
+    }
+
     private void RecordingQualityChanged(object sender, SelectionChangedEventArgs e)
     {
         if (RecordingQuality.SelectedItem is not RecordingPreset)
@@ -274,8 +308,9 @@ public partial class MainWindow
         var preset = RecordingQuality.SelectedItem as RecordingPreset ?? RecordingPreset.All[1];
         string? microphone = audioInputsLoaded ? SelectedMicrophone : settings.RecordingAudioInputs?.FirstOrDefault();
         var mix = new RecordingMix(settings.RecordingMicrophoneLevel, settings.RecordingAppLevel, AppLevels());
-        return ScreenRecording.Start(SelectedRecordingSource(), preset, microphone, CurrentRecordingAppSelection(),
-            replayFolder, mix);
+        return ScreenRecording.Start(SelectedRecordingSource(), preset, SelectedRecordingCodec,
+            microphone, CurrentRecordingAppSelection(),
+            replayFolder, mix, settings.CaptureRecordingCursor, SelectedFrameRate);
     }
 
     private string? SetRecording(bool enabled)
@@ -284,7 +319,7 @@ public partial class MainWindow
         {
             if (recording is { } active)
             {
-                StopRecordingButton.IsEnabled = false;
+                StopRecordingButton.IsEnabled = AddRecordingMarkerButton.IsEnabled = false;
                 RecordingStatus.Text = "Сохраняю запись…";
                 recordingStop ??= active.StopAsync();
                 UpdateAvatarCaptureIndicators();
@@ -300,7 +335,7 @@ public partial class MainWindow
             recording = session;
             UpdateAvatarCaptureIndicators();
             StartRecordingButton.IsEnabled = RecordingOptions.IsEnabled = false;
-            StopRecordingButton.IsEnabled = true;
+            StopRecordingButton.IsEnabled = AddRecordingMarkerButton.IsEnabled = true;
             RecordingStatus.Text = $"Идёт запись · {SelectedRecordingSource().Label}";
             _ = ObserveRecordingAsync(session);
             return null;
@@ -322,7 +357,7 @@ public partial class MainWindow
                 await stop;
             RecordingStatus.Text = error is null
                 ? $"Сохранено · {Path.GetFileName(session.FilePath)}"
-                : $"Ошибка записи · {error}";
+                : File.Exists(session.FilePath) ? $"Сохранено с предупреждением · {error}" : $"Ошибка записи · {error}";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or COMException)
         {
@@ -334,7 +369,30 @@ public partial class MainWindow
             recordingStop = null;
             UpdateAvatarCaptureIndicators();
             StartRecordingButton.IsEnabled = RecordingOptions.IsEnabled = true;
-            StopRecordingButton.IsEnabled = false;
+            StopRecordingButton.IsEnabled = AddRecordingMarkerButton.IsEnabled = false;
+        }
+    }
+
+    private void OpenLastRecording(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string folder = ScreenRecording.Folder;
+            var latest = Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "Nika-*.mkv")
+                .Select(path => new FileInfo(path))
+                .Where(file => !file.Name.StartsWith("Nika-Replay-", StringComparison.OrdinalIgnoreCase) &&
+                    !file.Name.EndsWith(".partial.mkv", StringComparison.OrdinalIgnoreCase) && file.Exists && file.Length > 0)
+                .OrderByDescending(file => file.LastWriteTimeUtc).FirstOrDefault() : null;
+            if (latest is null)
+            {
+                RecordingStatus.Text = "Сохранённых записей пока нет.";
+                return;
+            }
+            Process.Start(new ProcessStartInfo(latest.FullName) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            RecordingStatus.Text = ex.Message;
         }
     }
 

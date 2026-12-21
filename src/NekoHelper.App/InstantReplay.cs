@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
 
@@ -7,10 +6,9 @@ namespace NekoHelper.App;
 
 internal sealed class InstantReplay
 {
-    private const int SegmentSeconds = 2;
+    internal const int SegmentSeconds = 1;
     private readonly string folder;
     private readonly int capacity;
-
     public InstantReplay(int minutes)
     {
         capacity = Math.Clamp(minutes, 1, 10) * 60;
@@ -22,6 +20,8 @@ internal sealed class InstantReplay
     // The newest file is still open in FFmpeg. Keep only completed segments.
     private string[] Completed() => [.. Directory.EnumerateFiles(folder, "part-*.mkv")
         .OrderByDescending(file => file, StringComparer.Ordinal).Skip(1)];
+
+    public bool HasCompletedSegment => Completed().Length > 0;
 
     public void Trim()
     {
@@ -48,7 +48,7 @@ internal sealed class InstantReplay
     public async Task<string> SaveAsync(int seconds, CancellationToken token)
     {
         seconds = seconds == 0 ? capacity : Math.Min(seconds, capacity);
-        var files = Completed().Take((seconds + SegmentSeconds - 1) / SegmentSeconds).Reverse().ToArray();
+        var files = Completed().Take(seconds / SegmentSeconds).Reverse().ToArray();
         if (files.Length == 0)
             throw new InvalidOperationException("Повтор ещё набирается. Подожди несколько секунд.");
 
@@ -63,16 +63,9 @@ internal sealed class InstantReplay
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
             };
-            int offset = Math.Max(0, files.Length * SegmentSeconds - seconds);
             foreach (string arg in new[] { "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
-                "-f", "concat", "-safe", "1", "-i", list })
+                "-f", "concat", "-safe", "1", "-i", list, "-c", "copy", temporary })
                 start.ArgumentList.Add(arg);
-            string[] encoding = offset == 0 ? ["-c", "copy"] :
-                ["-ss", offset.ToString(CultureInfo.InvariantCulture), "-t", seconds.ToString(CultureInfo.InvariantCulture),
-                 "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-b:a", $"{ScreenRecording.AudioKbps}k"];
-            foreach (string arg in encoding)
-                start.ArgumentList.Add(arg);
-            start.ArgumentList.Add(temporary);
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить FFmpeg.");
             var error = process.StandardError.ReadToEndAsync();
             try { await process.WaitForExitAsync(token).ConfigureAwait(false); }

@@ -41,10 +41,24 @@ internal sealed record RecordingPreset(string Label, int Height, int VideoKbps)
 {
     public static readonly RecordingPreset[] All =
     [
-        new("720p · 30 кадров/с", 720, 3000),
-        new("1080p · 30 кадров/с", 1080, 6000),
-        new("1440p · 30 кадров/с", 1440, 12000)
+        new("720p", 720, 3000),
+        new("1080p", 1080, 6000),
+        new("1440p", 1440, 12000)
     ];
+}
+
+internal sealed record RecordingCodec(string Label, string Encoder, string[] Options)
+{
+    public static readonly RecordingCodec[] All =
+    [
+        new("H.264 · процессор", "libx264", ["-preset", "ultrafast"]),
+        new("H.265 (HEVC) · процессор", "libx265",
+            ["-preset", "ultrafast", "-x265-params", "open-gop=0:log-level=error"]),
+        new("AV1 · процессор", "libaom-av1",
+            ["-usage", "realtime", "-cpu-used", "8", "-row-mt", "1"]),
+    ];
+
+    public string[] Arguments => ["-c:v", Encoder, .. Options, "-pix_fmt", "yuv420p"];
 }
 
 internal sealed record RecordingMix(int Microphone = 100, int Applications = 100,
@@ -73,15 +87,23 @@ internal sealed class ScreenRecording : IDisposable
 
     private readonly Process process;
     private readonly Task<string> errors;
+    private readonly Task progress;
+    private readonly object markerGate = new();
+    private readonly List<RecordingMarker> markers = [];
+    private long sampledAt = Stopwatch.GetTimestamp();
+    private TimeSpan sampledPosition;
+    private readonly Task<string?> completion;
     private readonly ProcessRecordingAudio? applicationAudio;
     public string FilePath { get; }
 
-    private ScreenRecording(Process process, string filePath, ProcessRecordingAudio? applicationAudio)
+    private ScreenRecording(Process process, string filePath, ProcessRecordingAudio? applicationAudio, bool segmented)
     {
         this.process = process;
         this.applicationAudio = applicationAudio;
         FilePath = filePath;
         errors = process.StandardError.ReadToEndAsync();
+        progress = segmented ? Task.CompletedTask : ReadProgressAsync();
+        completion = FinishAsync(segmented);
     }
 
     internal static async Task<RecordingAudioInput[]> FindAudioInputsAsync()
@@ -121,8 +143,9 @@ internal sealed class ScreenRecording : IDisposable
         return tool;
     }
 
-    public static ScreenRecording Start(RecordingSource source, RecordingPreset preset, string? microphone,
-        RecordingAppSelection selection, string? replayFolder = null, RecordingMix? mix = null)
+    public static ScreenRecording Start(RecordingSource source, RecordingPreset preset, RecordingCodec codec, string? microphone,
+        RecordingAppSelection selection, string? replayFolder = null, RecordingMix? mix = null,
+        bool captureCursor = false, int framesPerSecond = 30)
     {
         mix ??= new RecordingMix();
         string tool = ResolveTool();
@@ -133,14 +156,19 @@ internal sealed class ScreenRecording : IDisposable
         Directory.CreateDirectory(Folder);
         string file = replayFolder is null ? Path.Combine(Folder, $"Nika-{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}.mkv")
             : Path.Combine(replayFolder, "part-%08d.mkv");
+        string destination = replayFolder is null ? Path.ChangeExtension(file, ".partial.mkv") : file;
         var start = new ProcessStartInfo(tool)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardInput = true,
+            RedirectStandardOutput = replayFolder is null,
             RedirectStandardError = true
         };
-        Add("-hide_banner", "-loglevel", "error", "-n", "-f", "gdigrab", "-framerate", "30");
+        Add("-hide_banner", "-loglevel", "error", "-n", "-f", "gdigrab", "-framerate", framesPerSecond.ToString(CultureInfo.InvariantCulture),
+            "-draw_mouse", captureCursor ? "1" : "0");
+        if (replayFolder is null)
+            Add("-progress", "pipe:1", "-stats_period", "0.25");
         if (source.Window == 0)
         {
             Add("-offset_x", source.Bounds.X.ToString(CultureInfo.InvariantCulture),
@@ -172,17 +200,21 @@ internal sealed class ScreenRecording : IDisposable
             Add("-filter_complex", mix.Filter(microphone is not null, appAudio is not null), "-map", "[mix]",
                 "-c:a", "aac", "-b:a", FormattableString.Invariant($"{AudioKbps}k"));
         string bitrate = FormattableString.Invariant($"{preset.VideoKbps}k");
-        Add("-vf", FormattableString.Invariant($"scale=-2:trunc(min(ih\\,{preset.Height})/2)*2"),
-            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-            "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate);
+        Add("-vf", FormattableString.Invariant($"scale=-2:trunc(min(ih\\,{preset.Height})/2)*2"));
+        Add(codec.Arguments);
+        Add("-b:v", bitrate, "-maxrate", bitrate, "-bufsize", bitrate);
         if (replayFolder is not null)
-            Add("-g", "60", "-force_key_frames", "expr:gte(t,n_forced*2)", "-f", "segment",
-                "-segment_time", "2", "-reset_timestamps", "1");
-        Add(file);
+        {
+            string seconds = InstantReplay.SegmentSeconds.ToString(CultureInfo.InvariantCulture);
+            Add("-g", (framesPerSecond * InstantReplay.SegmentSeconds).ToString(CultureInfo.InvariantCulture),
+                "-force_key_frames", $"expr:gte(t,n_forced*{seconds})", "-f", "segment",
+                "-segment_time", seconds, "-reset_timestamps", "1");
+        }
+        Add(destination);
         try
         {
             return new ScreenRecording(Process.Start(start) ??
-                throw new InvalidOperationException("Не удалось запустить FFmpeg."), file, appAudio);
+                throw new InvalidOperationException("Не удалось запустить FFmpeg."), file, appAudio, replayFolder is not null);
         }
         catch
         {
@@ -202,22 +234,90 @@ internal sealed class ScreenRecording : IDisposable
         }
     }
 
-    public async Task<string?> WaitAsync(bool segmented = false)
+    public Task<string?> WaitAsync() => completion;
+
+    internal RecordingMarker? AddMarker(string label)
+    {
+        lock (markerGate)
+        {
+            if (process.HasExited)
+                return null;
+            TimeSpan position = sampledPosition + Stopwatch.GetElapsedTime(sampledAt);
+            if (markers.LastOrDefault() is { } previous && position < previous.Position)
+                position = previous.Position;
+            var marker = new RecordingMarker(position, label.Length == 0 ? $"Метка {markers.Count + 1}" : label);
+            markers.Add(marker);
+            return marker;
+        }
+    }
+
+    private async Task ReadProgressAsync()
+    {
+        const string prefix = "out_time_us=";
+        while (await process.StandardOutput.ReadLineAsync().ConfigureAwait(false) is { } line)
+        {
+            if (!line.StartsWith(prefix, StringComparison.Ordinal) ||
+                !long.TryParse(line.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out long microseconds) ||
+                microseconds > long.MaxValue / 10)
+                continue;
+            lock (markerGate)
+            {
+                sampledPosition = TimeSpan.FromTicks(microseconds * 10);
+                sampledAt = Stopwatch.GetTimestamp();
+            }
+        }
+    }
+
+    private async Task<string?> FinishAsync(bool segmented)
     {
         await process.WaitForExitAsync().ConfigureAwait(false);
         string error = (await errors.ConfigureAwait(false)).Trim();
+        await progress.ConfigureAwait(false);
+        string? audioError = null;
         if (applicationAudio is { } audio)
         {
             audio.Stop();
             try { await audio.Completion.ConfigureAwait(false); }
             catch (Exception ex) when (ex is COMException or TimeoutException or IOException)
             {
-                return $"Звук приложений: {ex.Message}";
+                audioError = $"Звук приложений: {ex.Message}";
             }
         }
-        if (process.ExitCode == 0 && (segmented || File.Exists(FilePath) && new FileInfo(FilePath).Length > 0))
-            return null;
-        return error.Length > 0 ? error.Split('\n')[0].Trim() : "Запись завершилась без видео.";
+        if (segmented)
+            return process.ExitCode == 0 ? audioError : Failure();
+
+        string temporary = Path.ChangeExtension(FilePath, ".partial.mkv");
+        if (!File.Exists(temporary))
+            return Failure();
+        if (new FileInfo(temporary).Length == 0)
+        {
+            File.Delete(temporary);
+            return Failure();
+        }
+        if (process.ExitCode != 0)
+            return $"{Failure()} В папке записей остался незавершённый файл «{Path.GetFileName(temporary)}».";
+
+        File.Move(temporary, FilePath);
+        try
+        {
+            RecordingMarker[] savedMarkers;
+            lock (markerGate)
+            {
+                savedMarkers = markers.Select(marker => sampledPosition > TimeSpan.Zero && marker.Position > sampledPosition
+                    ? marker with { Position = sampledPosition } : marker).ToArray();
+            }
+            if (savedMarkers.Length > 0)
+                RecordingMarker.Save(FilePath, savedMarkers);
+        }
+        catch (Exception errorSavingMarkers) when (errorSavingMarkers is IOException or UnauthorizedAccessException)
+        {
+            return audioError is null ? "Видео сохранено. Не удалось сохранить метки." :
+                audioError + " Не удалось сохранить метки.";
+        }
+        return audioError;
+
+        string Failure() => error.Length > 0 ? error.Split('\n')[0].Trim()
+            : audioError ?? "Запись завершилась без видео.";
     }
 
     public async Task StopAsync()

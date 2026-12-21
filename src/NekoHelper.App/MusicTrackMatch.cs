@@ -2,34 +2,10 @@ using System.Text.RegularExpressions;
 
 namespace NekoHelper.App;
 
-internal static class MusicTrackMatch
+internal static partial class MusicTrackMatch
 {
     internal static LocalMusicTrack? Best(IEnumerable<LocalMusicTrack> tracks, string query, string? currentCategory)
-        => Options(tracks, query, currentCategory).FirstOrDefault();
-
-    internal static LocalMusicTrack[] Options(IEnumerable<LocalMusicTrack> tracks, string query, string? currentCategory)
-    {
-        string exact = AppCommandNames.Normalize(query);
-        string spoken = AppCommandNames.PronunciationKey(query);
-        if (spoken.Length == 0)
-            return [];
-
-        string[] words = Words(query);
-        var candidates = tracks.ToArray();
-        var ranked = candidates.Select(track => (Track: track, Score: Rank(track.Title, track.Folder.Label, exact, spoken, words)))
-            .Where(candidate => candidate.Score > 0).ToArray();
-        if (ranked.Length == 0)
-            ranked = AppCommandNames.MatchByName(candidates, track => track.Title, query, allowApproximate: true)
-                .Select(track => (track, 1)).ToArray();
-
-        int best = ranked.Select(candidate => candidate.Score).DefaultIfEmpty().Max();
-        return ranked.Where(candidate => candidate.Score >= (best >= 95 ? best : best - 5))
-            .OrderByDescending(candidate => candidate.Score)
-            .ThenByDescending(candidate => candidate.Track.Folder.Path == currentCategory)
-            .ThenBy(candidate => candidate.Track.Title.Length)
-            .ThenBy(candidate => candidate.Track.Path, StringComparer.OrdinalIgnoreCase)
-            .Select(candidate => candidate.Track).ToArray();
-    }
+        => Resolve(tracks.ToArray(), query, currentCategory).Automatic;
 
     internal static IEnumerable<LocalMusicTrack> SearchLocal(IEnumerable<LocalMusicTrack> tracks, string query)
     {

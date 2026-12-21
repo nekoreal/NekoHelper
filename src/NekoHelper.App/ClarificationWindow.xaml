@@ -34,7 +34,23 @@
                 AutomationProperties.Name="Отменить выбор" />
         <TextBlock x:Name="Question" FontSize="17" Foreground="#E4E6EB" VerticalAlignment="Center" />
       </DockPanel>
-      <StackPanel x:Name="Options" />
+      <TextBox x:Name="Search" Margin="0,0,0,8" Visibility="Collapsed" TextChanged="SearchChanged"
+               AutomationProperties.Name="Поиск трека" />
+      <ListBox x:Name="SearchResults" MaxHeight="300" Visibility="Collapsed" Background="#303239"
+               Foreground="#E4E6EB" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+               VirtualizingPanel.VirtualizationMode="Recycling" PreviewMouseLeftButtonUp="PickSearchResult">
+        <ListBox.ItemTemplate>
+          <DataTemplate>
+            <StackPanel Margin="5,3">
+              <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{Binding Detail}" Foreground="#BCBEC5" FontSize="11" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <ScrollViewer x:Name="ChoiceScroll" MaxHeight="300" VerticalScrollBarVisibility="Auto">
+        <StackPanel x:Name="Options" />
+      </ScrollViewer>
       <TextBlock x:Name="Hint" Margin="0,4,0,0" Foreground="#C4C6CE" TextWrapping="Wrap" />
     </StackPanel>
   </Border>

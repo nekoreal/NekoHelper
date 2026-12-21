@@ -23,13 +23,24 @@ public partial class MainWindow
         replayTrim.Tick += (_, _) =>
         {
             if (replayExport is null)
-                TrimReplay();
+                TrimReplay(announceReady: true);
         };
     }
 
-    private void TrimReplay()
+    private void TrimReplay(bool announceReady = false)
     {
-        try { replay?.Trim(); }
+        try
+        {
+            if (replay is not { } buffer)
+                return;
+            buffer.Trim();
+            if (replayStop is null && !ReplaySaveButton.IsEnabled && buffer.HasCompletedSegment)
+            {
+                ReplaySaveButton.IsEnabled = true;
+                if (announceReady)
+                    ReplayStatus.Text = "Повтор готов к сохранению.";
+            }
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ReplayStatus.Text = $"Не удалось очистить буфер. {ex.Message}";
@@ -69,8 +80,8 @@ public partial class MainWindow
             UpdateAvatarCaptureIndicators();
             ReplayToggleButton.Content = "Выключить повтор";
             ReplayMinutesInput.IsEnabled = false;
-            ReplaySaveButton.IsEnabled = true;
-            ReplayStatus.Text = "Буфер повтора включён.";
+            ReplaySaveButton.IsEnabled = false;
+            ReplayStatus.Text = "Набираю буфер повтора…";
             replayTrim.Start();
             replayObservation = ObserveReplayAsync(replayCapture, replay);
             return null;
@@ -89,23 +100,30 @@ public partial class MainWindow
         using (capture)
         try
         {
-            string? error = await capture.WaitAsync(segmented: true);
+            string? error = await capture.WaitAsync();
             if (replayStop is not null)
                 await replayStop;
             replayTrim.Stop();
             ReplaySaveButton.IsEnabled = false;
             replayStop = Task.CompletedTask;
             UpdateAvatarCaptureIndicators();
+            ReplayStatus.Text = error is null ? "Буфер повтора выключен." : $"Ошибка повтора · {error}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or COMException)
+        {
+            ReplayStatus.Text = $"Ошибка повтора · {ex.Message}";
+        }
+        finally
+        {
+            replayTrim.Stop();
+            replayStop ??= Task.CompletedTask;
+            ReplaySaveButton.IsEnabled = false;
             if (replayExport is { } export)
             {
                 try { await export; }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception
                     or InvalidOperationException or OperationCanceledException) { }
             }
-            ReplayStatus.Text = error is null ? "Буфер повтора выключен." : $"Ошибка повтора · {error}";
-        }
-        finally
-        {
             CleanupReplay(buffer);
             replayCapture = null;
             replay = null;
@@ -144,8 +162,7 @@ public partial class MainWindow
             finally
             {
                 replayExport = null;
-                ReplaySaveButton.IsEnabled = replayCapture is not null && replayStop is null;
-                if (ReplaySaveButton.IsEnabled)
+                if (replayCapture is not null && replayStop is null)
                     TrimReplay();
             }
         }

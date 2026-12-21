@@ -93,7 +93,7 @@ internal sealed class NikaVoice : IDisposable
 
     private int ReadyListeningCount(IEnumerable<string> phrases) => phrases.Count(IsListeningReady);
 
-    public bool PlayListening(IReadOnlyList<string> phrases, double volume, Action<TimeSpan> beforePlayback)
+    public bool PlayListening(IReadOnlyList<string> phrases, double volume, Action<string, TimeSpan> beforePlayback)
     {
         if (volume <= 0)
             return false;
@@ -110,7 +110,7 @@ internal sealed class NikaVoice : IDisposable
             return false;
         synthesis?.Cancel();
         lastListeningPhrase = phrase;
-        return Play(open, volume, beforePlayback, latency: 60);
+        return Play(open, volume, duration => beforePlayback(phrase ?? OriginalListeningPhrase, duration), latency: 60);
     }
 
     public async Task SpeakAsync(string text, double volume, Action<TimeSpan> beforePlayback, Func<bool>? canPlay = null)
