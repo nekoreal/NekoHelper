@@ -10,17 +10,34 @@ public sealed class AvatarMotion : FrameworkElement
 {
     private static readonly DependencyProperty BlinkProperty = RegisterMotion("Blink");
     private static readonly DependencyProperty EarProperty = RegisterMotion("Ear");
+    private static readonly Brush MouthFill = MakeBrush(Color.FromRgb(84, 49, 50));
+    private static readonly Brush MouthEdge = MakeBrush(Color.FromRgb(48, 34, 39));
+    private static readonly Point[] MouthCenters = [new(.545, .634), new(.571, .623), new(.579, .604), new(.604, .584)];
     private BitmapSource? source;
+    private BitmapSource[] frames = [];
+    private int frameIndex;
+    private double speechOpening;
+
+    private static Brush MakeBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
     private Mesh[] eyes = [];
     private Mesh? leftEar;
     private Mesh? rightEar;
+    private Mesh? listeningLeftEar;
+    private Mesh? listeningRightEar;
     private bool left;
 
     private static DependencyProperty RegisterMotion(string name) => DependencyProperty.Register(
         name, typeof(double), typeof(AvatarMotion), new FrameworkPropertyMetadata(0d, FrameworkPropertyMetadataOptions.AffectsRender));
 
-    public void Prepare(BitmapSource idle)
+    public void Prepare(BitmapSource[] poses)
     {
+        frames = poses;
+        var idle = poses[0];
         eyes =
         [
             new Mesh(idle, new Rect(0.371, 0.428, 0.136, 0.151), [0, 1], [0, 0.26, 0.78, 1]),
@@ -28,12 +45,23 @@ public sealed class AvatarMotion : FrameworkElement
         ];
         leftEar = new Mesh(idle, new Rect(0.105, 0.068, 0.302, 0.289), [0, 0.34, 0.70, 1], [0, 0.26, 0.60, 1]);
         rightEar = new Mesh(idle, new Rect(0.606, 0.035, 0.270, 0.305), [0, 0.32, 0.68, 1], [0, 0.27, 0.61, 1]);
+        listeningLeftEar = new Mesh(poses[1], new Rect(.145, .09, .29, .26), [0, .34, .70, 1], [0, .26, .60, 1]);
+        listeningRightEar = new Mesh(poses[1], new Rect(.60, .03, .27, .30), [0, .32, .68, 1], [0, .27, .61, 1]);
     }
 
-    public void ShowFrame(BitmapSource frame)
+    public void ShowFrame(int index)
     {
         StopMotion();
-        source = frame;
+        frameIndex = index;
+        source = frames[index];
+        InvalidateVisual();
+    }
+
+    public void SetSpeechOpening(double opening)
+    {
+        if (Math.Abs(opening - speechOpening) < .02 && (opening != 0 || speechOpening == 0))
+            return;
+        speechOpening = opening;
         InvalidateVisual();
     }
 
@@ -77,14 +105,28 @@ public sealed class AvatarMotion : FrameworkElement
         context.PushClip(new EllipseGeometry(center, center.X, center.Y));
         context.DrawImage(source, new Rect(size));
         double blink = (double)GetValue(BlinkProperty);
-        if (blink > 0)
+        if (blink > 0 && frameIndex == 0)
         {
             foreach (Mesh eye in eyes)
                 eye.DrawVertical(context, size, blink);
         }
         double twitch = (double)GetValue(EarProperty);
-        if (twitch > 0)
-            (left ? leftEar : rightEar)?.DrawHorizontal(context, size, twitch * (left ? -1 : 1));
+        if (twitch > 0 && frameIndex is 0 or 1)
+        {
+            var ear = frameIndex == 1
+                ? (left ? listeningLeftEar : listeningRightEar)
+                : (left ? leftEar : rightEar);
+            ear?.DrawHorizontal(context, size, twitch * (left ? -1 : 1));
+        }
+        if (speechOpening > .07)
+        {
+            var mouth = MouthCenters[frameIndex];
+            var position = new Point(mouth.X * size.Width, mouth.Y * size.Height);
+            double radiusX = size.Width * (.011 + .008 * speechOpening);
+            double radiusY = size.Height * (.004 + .014 * speechOpening);
+            context.DrawEllipse(MouthEdge, null, position, radiusX, radiusY);
+            context.DrawEllipse(MouthFill, null, position, radiusX * .70, radiusY * .64);
+        }
         context.Pop();
     }
 

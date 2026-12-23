@@ -175,7 +175,7 @@
           <RadioButton x:Name="ApplicationEventsCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
                        Content="События" />
           <RadioButton x:Name="RemindersCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
-                       Content="Напоминания" />
+                       Content="Отложенные команды" />
           <RadioButton x:Name="TelegramCategory" GroupName="Settings" Style="{StaticResource SettingsCategory}"
                        Content="Telegram" />
           </StackPanel>
@@ -223,9 +223,9 @@
                   </Style.Triggers>
                 </Style>
               </DockPanel.Style>
-              <TextBlock DockPanel.Dock="Top" Text="Напоминания" FontSize="20" Margin="0,0,0,12" />
+              <TextBlock DockPanel.Dock="Top" Text="Отложенные команды" FontSize="20" Margin="0,0,0,12" />
               <Grid>
-                <TextBlock Text="Нет запланированных напоминаний." Foreground="#BCBEC5" TextWrapping="Wrap">
+                <TextBlock Text="Нет отложенных команд и напоминаний." Foreground="#BCBEC5" TextWrapping="Wrap">
                   <TextBlock.Style>
                     <Style TargetType="TextBlock">
                       <Setter Property="Visibility" Value="Collapsed" />
@@ -243,7 +243,7 @@
                       <DataTemplate>
                         <Border Background="#393C45" CornerRadius="9" Padding="10,8" Margin="0,0,6,6">
                           <DockPanel>
-                            <Button DockPanel.Dock="Right" Content="Удалить" Tag="{Binding}" Click="DeleteReminder"
+                            <Button DockPanel.Dock="Right" Content="Отменить" Tag="{Binding}" Click="DeleteReminder"
                                     VerticalAlignment="Center" Margin="8,0,0,0" />
                             <StackPanel>
                               <TextBlock Text="{Binding Text}" TextWrapping="Wrap" />
@@ -386,6 +386,10 @@
                   <CheckBox x:Name="RecordingCursor" Content="Показывать курсор в видео" Foreground="#E1E1E4"
                             Margin="0,8,0,0" Checked="RecordingCursorChanged" Unchecked="RecordingCursorChanged"
                             ToolTip="Для записи и мгновенного повтора. Применяется при следующем запуске захвата." />
+                  <CheckBox x:Name="RecordingSeparateAudio" Content="Сохранять отдельные звуковые дорожки"
+                            ToolTip="Для записи и мгновенного повтора. Применяется при следующем запуске захвата."
+                            Foreground="#E1E1E4" Margin="0,8,0,0"
+                            Checked="RecordingSeparateAudioChanged" Unchecked="RecordingSeparateAudioChanged" />
                   <TextBlock x:Name="RecordingEstimate" Foreground="#BCBEC5" Margin="0,6,0,0" />
                     </StackPanel>
                   </Border>
@@ -520,6 +524,12 @@
                            Foreground="#BCBEC5" TextWrapping="Wrap" Margin="0,0,0,5" />
                 <TextBox x:Name="AppCommandPhrases" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="4000"
                          MinHeight="55" MaxHeight="130" VerticalScrollBarVisibility="Auto" Padding="6" />
+                <Label Content="Горячая клавиша команды" Target="{Binding ElementName=CommandShortcutField}" Foreground="#E1E1E4" />
+                <DockPanel>
+                  <Button DockPanel.Dock="Right" Content="Снять" Click="ClearCommandShortcut" Margin="8,0,0,0" />
+                  <TextBox x:Name="CommandShortcutField" Tag="Hotkey" Text="Без сочетания" IsReadOnly="True" Padding="6"
+                           ToolTip="Нажми сочетание или боковую кнопку мыши, затем сохрани команду." />
+                </DockPanel>
                 <Label Content="Действия по порядку" Foreground="#E1E1E4" />
                 <StackPanel x:Name="CommandSteps" />
                 <ComboBox x:Name="StepType" local:ComboSearch.Enabled="True" ItemContainerStyle="{StaticResource NikaActionComboRow}" DisplayMemberPath="Label" AutomationProperties.Name="Новое действие" />
@@ -527,7 +537,8 @@
                 <TextBlock Text="Подстановка {запрос} передаёт слова после фразы команды." Foreground="#BCBEC5" TextWrapping="Wrap" />
                 <WrapPanel Margin="0,8,0,8">
                   <Button Content="Сохранить команду" Click="SaveAppCommand" Margin="0,0,6,6" />
-                  <Button Content="Сбросить / удалить" Click="RemoveAppCommand" Margin="0,0,6,6" />
+                  <Button x:Name="RemoveAppCommandButton" Content="Удалить команду" IsEnabled="False"
+                          Click="RemoveAppCommand" Margin="0,0,6,6" />
                   <Button Content="Новая команда" Click="NewAppCommand" Margin="0,0,0,6" />
                 </WrapPanel>
                 <TextBlock x:Name="AppCommandStatus" Text="Выбери команду или создай новую."
@@ -555,6 +566,13 @@
                         Checked="ChangeVoiceEnabled" Unchecked="ChangeVoiceEnabled" />
               <TextBlock x:Name="VoiceStatus" Text="Микрофон выключен." Foreground="#BCBEC5"
                          TextWrapping="Wrap" Margin="0,10,0,0" />
+              <Label Content="Распознавание обращения" Target="{Binding ElementName=WakeModePicker}" Foreground="#E1E1E4" Margin="0,8,0,0" />
+              <ComboBox x:Name="WakeModePicker" SelectionChanged="ChangeWakeMode">
+                <ComboBoxItem Content="Сначала обращение, затем команда (чаще отзывается)" />
+                <ComboBoxItem Content="Постоянно распознавать всю речь (чуть точнее)" />
+              </ComboBox>
+              <TextBlock Text="Новый режим чаще слышит обращение, но иногда срабатывает на постороннюю речь. Старый режим чуть точнее определяет, когда ты обращаешься к Нике."
+                         Foreground="#BCBEC5" TextWrapping="Wrap" Margin="0,5,0,0" />
               <Label Content="На какие обращения отзываться" Target="{Binding ElementName=WakePhrasesInput}"
                      Foreground="#E1E1E4" Margin="0,10,0,0" />
               <TextBlock Text="Одно имя или короткое обращение на строку. До 16 вариантов."
@@ -576,12 +594,25 @@
                         Value="0.25" />
               </DockPanel>
               <Button Content="Прослушать" HorizontalAlignment="Left" Click="PreviewChime" Margin="0,8,0,0" />
-              <CheckBox x:Name="NikaVoiceEnabled" Content="Отвечать голосом Xenia" Foreground="#E1E1E4"
+              <CheckBox x:Name="NikaVoiceEnabled" Content="Отвечать голосом" Foreground="#E1E1E4"
                         Margin="0,16,0,4" Checked="ChangeNikaVoice" Unchecked="ChangeNikaVoice" />
+              <Label Content="Голос Ники" Target="{Binding ElementName=NikaVoiceChoice}" Foreground="#E1E1E4" />
+              <ComboBox x:Name="NikaVoiceChoice" SelectionChanged="ChangeVoiceChoice">
+                <ComboBoxItem Content="Xenia" />
+                <ComboBoxItem Content="Qwen · голосовой профиль" />
+              </ComboBox>
+              <StackPanel x:Name="QwenProfileControls" Visibility="Collapsed" Margin="0,6,0,0">
+                <TextBlock x:Name="QwenProfileStatus" Foreground="#BCBEC5" TextWrapping="Wrap" />
+                <WrapPanel Margin="0,4,0,0">
+                  <Button Content="Выбрать профиль…" Click="ChooseQwenProfile" Margin="0,0,6,4" />
+                  <Button Content="Вернуть исходный" Click="ResetQwenProfile" Margin="0,0,6,4" />
+                  <Button Content="Подготовить реплики" Click="PrepareQwenVoice" Margin="0,0,0,4" />
+                </WrapPanel>
+              </StackPanel>
               <Label Content="_Громкость голоса" Target="{Binding ElementName=NikaVoiceVolume}" Foreground="#E1E1E4" />
               <Slider x:Name="NikaVoiceVolume" Style="{StaticResource OpacitySlider}" Minimum="0"
                       Width="200" HorizontalAlignment="Left" Value="0.35" ValueChanged="ChangeNikaVoiceVolume" />
-              <Button x:Name="PreviewNikaVoiceButton" Content="Послушать голос Xenia" HorizontalAlignment="Left"
+              <Button x:Name="PreviewNikaVoiceButton" Content="Послушать голос" HorizontalAlignment="Left"
                       Click="PreviewNikaVoice" Margin="0,8,0,4" />
               <CheckBox x:Name="SpeakOnVoiceWake" Content="Озвучивать приветствие после обращения голосом"
                         Foreground="#E1E1E4" Margin="0,8,0,0"
@@ -626,6 +657,7 @@
                            Text="{Binding ElementName=AvatarOpacity, Path=Value, StringFormat=P0}" />
                 <Slider x:Name="AvatarOpacity" Style="{StaticResource OpacitySlider}" Value="1" ValueChanged="ChangeAvatarAppearance" />
               </DockPanel>
+              <Button Content="Посмотреть анимацию" Click="PreviewAvatar" HorizontalAlignment="Left" Margin="0,8,0,0" />
               <Label Content="Размер аватара" Target="{Binding ElementName=AvatarSize}" Foreground="#E1E1E4" Margin="0,8,0,0" />
               <DockPanel HorizontalAlignment="Left" Width="200">
                 <TextBlock DockPanel.Dock="Right" Width="48" TextAlignment="Right" VerticalAlignment="Center"
@@ -648,17 +680,19 @@
         <StackPanel>
         <TextBlock Text="Горячие клавиши" FontSize="20" Margin="0,0,0,12" />
         <Label Content="_Панель команды" Target="{Binding ElementName=RequestShortcut}" Foreground="#E1E1E4" />
-        <TextBox x:Name="RequestShortcut" IsReadOnly="True" PreviewKeyDown="ChangeShortcut" Padding="6" />
+        <TextBox x:Name="RequestShortcut" Tag="Hotkey" IsReadOnly="True" Padding="6" />
         <Label Content="_Оверлей" Target="{Binding ElementName=OverlayShortcut}" Foreground="#E1E1E4" />
-        <TextBox x:Name="OverlayShortcut" IsReadOnly="True" PreviewKeyDown="ChangeShortcut" Padding="6" />
+        <TextBox x:Name="OverlayShortcut" Tag="Hotkey" IsReadOnly="True" Padding="6" />
+        <Label Content="Показать или скрыть аватар" Target="{Binding ElementName=AvatarShortcutField}" Foreground="#E1E1E4" />
+        <TextBox x:Name="AvatarShortcutField" Tag="Hotkey" IsReadOnly="True" Padding="6" />
         <Label Content="Начать или остановить запись" Target="{Binding ElementName=RecordingShortcutField}" Foreground="#E1E1E4" />
-        <TextBox x:Name="RecordingShortcutField" Tag="4" IsReadOnly="True" PreviewKeyDown="ChangeRecordingShortcut" Padding="6" />
+        <TextBox x:Name="RecordingShortcutField" Tag="Hotkey" IsReadOnly="True" Padding="6" />
         <Label Content="Включить или выключить повтор" Target="{Binding ElementName=ReplayToggleShortcutField}" Foreground="#E1E1E4" />
-        <TextBox x:Name="ReplayToggleShortcutField" Tag="5" IsReadOnly="True" PreviewKeyDown="ChangeRecordingShortcut" Padding="6" />
+        <TextBox x:Name="ReplayToggleShortcutField" Tag="Hotkey" IsReadOnly="True" Padding="6" />
         <Label Content="Сохранить повтор" Target="{Binding ElementName=ReplaySaveShortcutField}" Foreground="#E1E1E4" />
-        <TextBox x:Name="ReplaySaveShortcutField" Tag="6" IsReadOnly="True" PreviewKeyDown="ChangeRecordingShortcut" Padding="6" />
+        <TextBox x:Name="ReplaySaveShortcutField" Tag="Hotkey" IsReadOnly="True" Padding="6" />
         <TextBlock x:Name="SettingsStatus" Foreground="#BCBEC5" TextWrapping="Wrap" Margin="0,12,0,0"
-                   Text="Выбери поле и нажми сочетание с Ctrl, Alt, Shift или Win. Можно также выбрать F1–F12." />
+                   Text="Выбери поле и зажми клавиши вместе. Для Mouse4 или Mouse5 сначала зажми дополнительные клавиши, затем нажми боковую кнопку." />
         </StackPanel>
       </ScrollViewer>
           </Grid>

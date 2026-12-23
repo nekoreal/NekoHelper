@@ -31,6 +31,14 @@ public partial class MainWindow
         new(StepKind.Wait, "Ожидание", "Ждёт указанное число секунд перед следующим действием."),
         new(StepKind.Call, "Вызвать команду", "Выполняет другую команду вместе с её действиями."),
         new(StepKind.ScheduleReminder, "Поставить напоминание", "Устанавливает таймер или напоминание на указанное время. Ника озвучит его, когда время выйдет."),
+        new(StepKind.ShutdownComputer, "Выключить компьютер", "При срабатывании даёт 15 секунд на отмену. Укажи задержку, например «30 минут», чтобы запланировать команду."),
+        new(StepKind.CancelShutdown, "Отменить выключение", "Удаляет запланированное выключение из отложенных команд."),
+        new(StepKind.MinimizeAllWindows, "Свернуть все окна", "Сворачивает окна через рабочий стол Windows."),
+        new(StepKind.MinimizeFocusedWindow, "Свернуть активное окно", "Сворачивает окно, которое было активно при вызове Ники."),
+        new(StepKind.CloseFocusedWindow, "Закрыть активное окно", "Отправляет запрос на закрытие окна, которое было активно при вызове Ники."),
+        new(StepKind.PauseVideo, "Поставить видео на паузу", "Ставит видео на паузу во вкладке Ники или через медиасессию Windows."),
+        new(StepKind.ResumeVideo, "Продолжить видео", "Продолжает видео во вкладке Ники или через медиасессию Windows."),
+        new(StepKind.ToggleVideo, "Переключить воспроизведение видео", "Переключает видео между паузой и воспроизведением."),
         new(StepKind.SetNotifications, "Переключить уведомления", "Включает или выключает всплывающие уведомления. Пустое поле меняет текущее состояние."),
         new(StepKind.ShowNotification, "Показать уведомление", "Показывает уведомление с заданными текстом, цветом и временем на экране."),
         new(StepKind.SetAvatarColor, "Сменить цвет аватара", "Меняет цвет обводки аватара. Пустое поле убирает обводку."),
@@ -59,6 +67,7 @@ public partial class MainWindow
         new(StepKind.Video, "Искать видео на YouTube", "Открывает результаты поиска YouTube во вкладке оверлея."),
         new(StepKind.SearchWeb, "Искать в Google", "Открывает результаты поиска Google во вкладке оверлея."),
         new(StepKind.SendTelegramMessage, "Отправить сообщение в Telegram", "Показывает получателя и сообщение перед отправкой с твоего аккаунта."),
+        new(StepKind.SendTelegramSelection, "Отправить выделенное или буфер в Telegram", "Отправляет выделенный текст, а если его нет — текст, фото или файлы из буфера обмена. Показывает подтверждение."),
         new(StepKind.RecognizeMusic, "Шазам", "Распознаёт музыку с выбранного источника через Shazam и останавливает захват, когда найдёт песню."),
         new(StepKind.SearchMusic, "Поиск музыки", "Открывает окно поиска музыки. Можно сразу передать запрос."),
         new(StepKind.SelectTab, "Выбрать вкладку", "Переключается на уже открытую вкладку по её названию."),
@@ -87,7 +96,9 @@ public partial class MainWindow
     private static bool HasNoArgument(StepKind kind) => kind is StepKind.PauseMusic or StepKind.StopMusic or StepKind.NextTrack
         or StepKind.PreviousTrack or StepKind.MusicLouder or StepKind.MusicQuieter or StepKind.ShowMusic or StepKind.CloseTab
         or StepKind.OpenInBrowser or StepKind.ShowOverlay or StepKind.HideOverlay or StepKind.StartRecording
-        or StepKind.StopRecording or StepKind.ToggleRecording or StepKind.StartReplay or StepKind.StopReplay or StepKind.ToggleReplay or StepKind.ShowLastReplay or StepKind.ShowRecordingMarkers;
+        or StepKind.StopRecording or StepKind.ToggleRecording or StepKind.StartReplay or StepKind.StopReplay or StepKind.ToggleReplay or StepKind.ShowLastReplay or StepKind.ShowRecordingMarkers
+        or StepKind.CancelShutdown or StepKind.MinimizeAllWindows or StepKind.MinimizeFocusedWindow or StepKind.CloseFocusedWindow
+        or StepKind.PauseVideo or StepKind.ResumeVideo or StepKind.ToggleVideo;
 
     private static CommandStep[] GetEditableSteps(AppCommand command)
     {
@@ -95,6 +106,8 @@ public partial class MainWindow
             return steps.Select(UpgradeGameStep).ToArray();
         if (command.ExePath.Length > 0)
             return [new(StepKind.OpenExe, command.ExePath)];
+        if (DesktopCommands.FirstOrDefault(item => item.Phrase == command.BuiltInCommand) is { } desktop)
+            return [new(desktop.Kind, desktop.Kind == StepKind.ShutdownComputer ? "{запрос}" : "")];
         if (command.BuiltInCommand is { } modeCommand && ModeCommands.Contains(modeCommand) &&
             TryModeCommand(modeCommand, out var mode))
             return [new(StepKind.SwitchMode, CommandForMode(mode))];
@@ -260,14 +273,20 @@ public partial class MainWindow
                         (int)noticeSeconds.Value, useCustomOpacity.IsChecked == true ? (int)noticeOpacity.Value : null)
                     : null,
                 SpeakTrackTitle: option.Kind == StepKind.RecognizeMusic && speakTrackTitle.IsChecked == true,
-                TelegramGroup: option.Kind == StepKind.SendTelegramMessage ? telegramGroup : null);
-            var group = option.Kind == StepKind.SendTelegramMessage ? telegramGroup : null;
+                TelegramGroup: option.Kind is StepKind.SendTelegramMessage or StepKind.SendTelegramSelection ? telegramGroup : null);
+            var group = option.Kind is StepKind.SendTelegramMessage or StepKind.SendTelegramSelection ? telegramGroup : null;
             clearGroup.Visibility = group is null ? Visibility.Collapsed : Visibility.Visible;
             groupStatus.Visibility = group is null ? Visibility.Collapsed : Visibility.Visible;
             groupStatus.Text = group?.Title;
             if (option.Kind == StepKind.SendTelegramMessage)
                 hint.Text = group is null ? "@username: {запрос}, Избранное: {запрос} или выбери группу ниже."
                     : "Текст сообщения или {запрос}.";
+            if (option.Kind == StepKind.SendTelegramSelection)
+            {
+                hint.Text = group is null ? "Оставь поле пустым для Избранного, укажи @username или выбери группу."
+                    : "Выделенный текст или содержимое буфера будет отправлено в выбранную группу.";
+                argument.Visibility = group is null ? Visibility.Visible : Visibility.Collapsed;
+            }
             summary.Text = value.Length == 0 ? option.Label : $"{option.Label} · {value.Split('\n')[0].Trim()}";
         }
         pickGroup.Click += async (_, _) =>
@@ -276,9 +295,9 @@ public partial class MainWindow
             try
             {
                 var selected = await PickTelegramGroupAsync(text => { groupStatus.Text = text; groupStatus.Visibility = Visibility.Visible; });
-                if (selected is null || kind.SelectedItem is not StepOption { Kind: StepKind.SendTelegramMessage })
+                if (selected is null || kind.SelectedItem is not StepOption { Kind: StepKind.SendTelegramMessage or StepKind.SendTelegramSelection })
                     return;
-                if (telegramGroup is null)
+                if (telegramGroup is null && kind.SelectedItem is StepOption { Kind: StepKind.SendTelegramMessage })
                 {
                     if (TryTelegramMessage(argument.Text, out _, out var text))
                         argument.Text = text;
@@ -318,7 +337,7 @@ public partial class MainWindow
                 argument.Clear();
             }
             var type = option.Kind;
-            telegramGroupRow.Visibility = type == StepKind.SendTelegramMessage ? Visibility.Visible : Visibility.Collapsed;
+            telegramGroupRow.Visibility = type is StepKind.SendTelegramMessage or StepKind.SendTelegramSelection ? Visibility.Visible : Visibility.Collapsed;
             speakTrackTitle.Visibility = type == StepKind.RecognizeMusic ? Visibility.Visible : Visibility.Collapsed;
             noticeFields.Visibility = type == StepKind.ShowNotification ? Visibility.Visible : Visibility.Collapsed;
             showPlayer.Visibility = type is StepKind.Music or StepKind.PlayCategory or StepKind.PlayTrack ? Visibility.Visible : Visibility.Collapsed;
@@ -353,6 +372,7 @@ public partial class MainWindow
                 StepKind.Speak => "По одной реплике на строку. Ника произнесёт одну случайную.",
                 StepKind.ShowNotification => "Текст уведомления. Можно использовать {запрос}.",
                 StepKind.ScheduleReminder => ReminderCommand.Example,
+                StepKind.ShutdownComputer => "Например, «30 минут» или {запрос}. Пустое поле сразу запускает отсчёт.",
                 StepKind.SetNotifications => "Пусто — переключить. Можно явно выбрать «Включить» или «Выключить».",
                 StepKind.SetAvatarColor => "Выбери цвет или введи #RRGGBB. Пустое поле убирает обводку.",
                 StepKind.SwitchMode => "Выбери режим или используй {запрос}.",
@@ -367,6 +387,7 @@ public partial class MainWindow
                 StepKind.Tab => "Адрес сайта или поисковый запрос",
                 StepKind.OpenExe or StepKind.CloseExe => "Путь к приложению",
                 StepKind.Video or StepKind.SearchWeb => "Поисковый запрос",
+                StepKind.SendTelegramSelection => "@username или Избранное",
                 StepKind.SendTelegramMessage => "@username: {запрос} или Избранное: {запрос}",
                 StepKind.RecognizeMusic => "Выбери источник. Отпечаток звука отправляется в Shazam после запуска действия.",
                 StepKind.SearchMusic => "Название, исполнитель или {запрос}. Пустое поле открывает поиск.",
@@ -437,6 +458,7 @@ public partial class MainWindow
         StepKind.SetNotifications => TryReadNotifications(step.Argument, out _),
         StepKind.ScheduleReminder => step.Argument == "{запрос}" ||
             (ReminderCommand.TryParse(step.Argument, out var reminder) && reminder is not null),
+        StepKind.ShutdownComputer => step.Argument is "" or "{запрос}" || TryReadShutdownDelay(step.Argument, out _),
         StepKind.SwitchMode => step.Argument == "{запрос}" || TryModeCommand(step.Argument, out _),
         StepKind.SaveReplay => step.Argument == "{запрос}" || InstantReplay.ParseDuration(step.Argument) is not null,
         StepKind.OpenExe or StepKind.CloseExe => Path.IsPathFullyQualified(step.Argument) &&
@@ -474,6 +496,11 @@ public partial class MainWindow
             return (phraseMatch.Command, phraseMatch.Query);
         if (open is not null && MatchSequenceNames(commands, input, open, approximate: false).FirstOrDefault() is { } openMatch)
             return (openMatch, "");
+        if (MatchDesktopCommand(input) is { } desktop)
+        {
+            var configured = commands.FirstOrDefault(item => item.BuiltInCommand == desktop.Command.Phrase);
+            return configured is null ? null : (configured, desktop.Argument);
+        }
         if (TryModeCommand(input, out var mode))
         {
             var configured = commands.FirstOrDefault(item => item.BuiltInCommand == CommandForMode(mode));
@@ -526,11 +553,11 @@ public partial class MainWindow
         var parsed = CommandText.Parse(input);
         // Exact built-ins take precedence over generic commands such as «Закрой приложение».
         var builtIn = commands.FirstOrDefault(item => item.BuiltInCommand is { } name &&
-            !MusicAndVideoCommands.Contains(name) && CommandText.Parse(name) == parsed);
+            !MusicAndVideoCommands.Contains(name) && MatchDesktopCommand(name) is null && CommandText.Parse(name) == parsed);
         if (builtIn is not null)
             return (builtIn, parsed.Argument);
         var generic = commands.FirstOrDefault(item => item.BuiltInCommand is { } name &&
-            !MusicAndVideoCommands.Contains(name) && CommandText.Parse(name) == new CommandText(parsed.Kind, ""));
+            !MusicAndVideoCommands.Contains(name) && MatchDesktopCommand(name) is null && CommandText.Parse(name) == new CommandText(parsed.Kind, ""));
         if (generic is not null && parsed.Argument.Length > 0)
             return (generic, parsed.Argument);
         return null;
@@ -539,7 +566,7 @@ public partial class MainWindow
     private bool IsRecognizedMediaOrSequence(string input) =>
         FindCommandSequence(input) is not null || MusicCommand.Parse(input) is not null || TryVideoQuery(input, out _) ||
         TryMusicSearchQuery(input, out _) || MusicRecognition.TryCommand(input, out _) || TryTelegramCommand(input, out _) || TryRecordingCommand(input, out _, out _) || IsHideOverlayCommand(input) ||
-        TryModeCommand(input, out _) || ReminderCommand.TryParse(input, out _);
+        TryModeCommand(input, out _) || ReminderCommand.TryParse(input, out _) || MatchDesktopCommand(input) is not null;
 
     private static bool IsHideOverlayCommand(string input)
     {
@@ -688,7 +715,8 @@ public partial class MainWindow
             string? error;
             try
             {
-                error = await RunCommandStepAsync(step.Kind, argument, query, step.ShowPlayer, step.Notification, step.SpeakTrackTitle, step.TelegramGroup);
+                error = await RunCommandStepAsync(step.Kind, argument, query, step.ShowPlayer, step.Notification, step.SpeakTrackTitle, step.TelegramGroup,
+                    fixedSpeech: !step.Argument.Contains("{запрос}", StringComparison.OrdinalIgnoreCase));
             }
             catch (OperationCanceledException) when (scenarioLifetime.IsCancellationRequested)
             {
@@ -705,14 +733,29 @@ public partial class MainWindow
     }
 
     private async Task<string?> RunCommandStepAsync(StepKind kind, string argument, string query, bool showPlayer,
-        NoticeOptions? notice = null, bool speakTrackTitle = false, TelegramGroupTarget? telegramGroup = null)
+        NoticeOptions? notice = null, bool speakTrackTitle = false, TelegramGroupTarget? telegramGroup = null, bool fixedSpeech = false)
     {
         switch (kind)
         {
+            case StepKind.SendTelegramSelection:
+                return await SendTelegramSelectionAsync(argument, telegramGroup);
             case StepKind.SendTelegramMessage:
                 return await SendTelegramAsync(argument, telegramGroup);
             case StepKind.ScheduleReminder:
                 return ScheduleReminderCommand(argument);
+            case StepKind.ShutdownComputer:
+                return ScheduleShutdown(argument);
+            case StepKind.CancelShutdown:
+                return CancelScheduledShutdown();
+            case StepKind.MinimizeAllWindows:
+                return MinimizeDesktopWindows();
+            case StepKind.MinimizeFocusedWindow:
+            case StepKind.CloseFocusedWindow:
+                return await OperateOnFocusedWindowAsync(kind);
+            case StepKind.PauseVideo:
+            case StepKind.ResumeVideo:
+            case StepKind.ToggleVideo:
+                return await ControlVideoAsync(kind);
             case StepKind.SetNotifications:
                 if (!TryReadNotifications(argument, out bool? enabled))
                     return "Укажи «Включить» или «Выключить» либо оставь поле пустым.";
@@ -786,13 +829,11 @@ public partial class MainWindow
                     ShowMusicPlayer();
                 return playbackError;
             case StepKind.Speak:
-                if (!nikaVoice.Available)
-                    return "Голос Ники недоступен.";
-                var lines = argument.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var lines = SpeechLines(argument);
                 if (lines.Length == 0)
                     return "Нет текста для озвучки.";
-                await nikaVoice.SpeakAsync(lines[Random.Shared.Next(lines.Length)], NikaVoiceVolume.Value, duration => voice?.IgnorePlayback(duration));
-                return null;
+                return await SpeakConfiguredAsync(lines[Random.Shared.Next(lines.Length)], fixedSpeech)
+                    ? null : "Голос Ники недоступен.";
             case StepKind.ShowNotification:
                 if (string.IsNullOrWhiteSpace(argument))
                     return "Нет текста для уведомления.";

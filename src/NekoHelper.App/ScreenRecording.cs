@@ -68,14 +68,46 @@ internal sealed record RecordingMix(int Microphone = 100, int Applications = 100
     private static double Gain(int percent) => Clamp(percent) / 100.0;
     public float AppGain(string name) => (float)Gain(ApplicationLevels?.GetValueOrDefault(name, 100) ?? 100);
 
-    public string Filter(bool microphone, bool apps)
+    public string[] AudioArguments(bool microphone, bool apps, bool separateAudioTracks)
     {
         const string limiter = "alimiter=limit=0.95:level=0:latency=1";
-        string micGain = FormattableString.Invariant($"volume={Gain(Microphone)}");
-        string appGain = FormattableString.Invariant($"volume={Gain(Applications)}");
-        return microphone && apps
-            ? $"[1:a]{micGain}[mic];[2:a]{appGain}[apps];[mic][apps]amix=inputs=2:normalize=0,{limiter}[mix]"
-            : $"[1:a]{(microphone ? micGain : appGain)},{limiter}[mix]";
+        var tracks = new List<string>();
+        var filters = new List<string>();
+        if (microphone)
+        {
+            tracks.Add("Микрофон");
+            filters.Add(FormattableString.Invariant($"[1:a]volume={Gain(Microphone)}[mic]"));
+        }
+        if (apps)
+        {
+            tracks.AddRange(["Игра / выбранное окно", "Discord", "Другие приложения"]);
+            int appInput = microphone ? 2 : 1;
+            filters.Add(FormattableString.Invariant($"[{appInput}:a]volume={Gain(Applications)},asplit=3[app0][app1][app2]"));
+            for (int index = 0; index < ProcessRecordingAudio.TrackCount; index++)
+                filters.Add($"[app{index}]pan=stereo|c0=c{index * 2}|c1=c{index * 2 + 1}[source{index}]");
+        }
+        string[] labels = [.. (microphone ? new[] { "mic" } : []),
+            .. (apps ? new[] { "source0", "source1", "source2" } : [])];
+        if (labels.Length == 0)
+            return [];
+        if (separateAudioTracks)
+        {
+            for (int index = 0; index < labels.Length; index++)
+            {
+                filters.Add($"[{labels[index]}]asplit=2[m{index}][s{index}];[s{index}]{limiter}[track{index}]");
+                labels[index] = $"m{index}";
+            }
+        }
+        string mixInputs = string.Concat(labels.Select(label => $"[{label}]"));
+        string combine = labels.Length == 1 ? "" : $"amix=inputs={labels.Length}:normalize=0,";
+        filters.Add($"{mixInputs}{combine}{limiter}[mix]");
+        var args = new List<string> { "-filter_complex", string.Join(';', filters), "-map", "[mix]",
+            "-metadata:s:a:0", "title=Общий звук", "-disposition:a:0", "default",
+            "-c:a", "aac", "-b:a", FormattableString.Invariant($"{ScreenRecording.AudioKbps}k") };
+        for (int index = 0; separateAudioTracks && index < tracks.Count; index++)
+            args.AddRange(["-map", $"[track{index}]", $"-metadata:s:a:{index + 1}", $"title={tracks[index]}",
+                $"-disposition:a:{index + 1}", "0"]);
+        return args.ToArray();
     }
 }
 
@@ -145,7 +177,7 @@ internal sealed class ScreenRecording : IDisposable
 
     public static ScreenRecording Start(RecordingSource source, RecordingPreset preset, RecordingCodec codec, string? microphone,
         RecordingAppSelection selection, string? replayFolder = null, RecordingMix? mix = null,
-        bool captureCursor = false, int framesPerSecond = 30)
+        bool captureCursor = false, int framesPerSecond = 30, bool separateAudioTracks = true)
     {
         mix ??= new RecordingMix();
         string tool = ResolveTool();
@@ -186,19 +218,18 @@ internal sealed class ScreenRecording : IDisposable
             (selection.EnabledByDefault || selection.OverrideCount > 0)
             ? new ProcessRecordingAudio(() => RecordingApplication.Find(audioSessionsOnly: true)
                 .Where(app => selection.Includes(app.Name)).SelectMany(app => app.ProcessIds.Select(id => (id, app.Name)))
-                .DistinctBy(process => process.id).ToDictionary(process => process.id, process => mix.AppGain(process.Name)))
+                .DistinctBy(process => process.id).ToDictionary(process => process.id, process => new ProcessRecordingAudio.Source(mix.AppGain(process.Name),
+                    TrackFor(process.id, process.Name, source.ProcessId))))
             : null;
         if (appAudio is not null)
         {
             Add("-f", "f32le",
                 "-ar", ProcessRecordingAudio.SampleRate.ToString(CultureInfo.InvariantCulture),
-                "-ac", ProcessRecordingAudio.Channels.ToString(CultureInfo.InvariantCulture),
+                "-ac", (ProcessRecordingAudio.Channels * ProcessRecordingAudio.TrackCount).ToString(CultureInfo.InvariantCulture),
                 "-probesize", "32", "-analyzeduration", "1", "-i", appAudio.Path);
         }
         Add("-map", "0:v");
-        if (microphone is not null || appAudio is not null)
-            Add("-filter_complex", mix.Filter(microphone is not null, appAudio is not null), "-map", "[mix]",
-                "-c:a", "aac", "-b:a", FormattableString.Invariant($"{AudioKbps}k"));
+        Add(mix.AudioArguments(microphone is not null, appAudio is not null, separateAudioTracks));
         string bitrate = FormattableString.Invariant($"{preset.VideoKbps}k");
         Add("-vf", FormattableString.Invariant($"scale=-2:trunc(min(ih\\,{preset.Height})/2)*2"));
         Add(codec.Arguments);
@@ -232,6 +263,26 @@ internal sealed class ScreenRecording : IDisposable
             foreach (string argument in arguments)
                 start.ArgumentList.Add(argument);
         }
+    }
+
+    private static int TrackFor(int pid, string name, uint windowProcess)
+    {
+        if (name.Equals("Discord", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("DiscordCanary", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("DiscordPTB", StringComparison.OrdinalIgnoreCase))
+            return 1;
+        if ((uint)pid == windowProcess)
+            return 0;
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            if (process.MainModule?.FileName.Contains(
+                @"\steamapps\common\", StringComparison.OrdinalIgnoreCase) == true)
+                return 0;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or
+            System.ComponentModel.Win32Exception or NotSupportedException) { }
+        return 2;
     }
 
     public Task<string?> WaitAsync() => completion;

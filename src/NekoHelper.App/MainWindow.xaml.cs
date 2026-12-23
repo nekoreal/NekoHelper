@@ -25,8 +25,6 @@ public partial class MainWindow : Window
     private readonly OverlayNotifications notifications;
     private bool musicVisible;
     private readonly DispatcherTimer musicSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
-    private bool requestRegistered;
-    private bool overlayRegistered;
     private int activeOperations;
     private readonly ActivationChime chime = new();
     private readonly NikaVoice nikaVoice = new();
@@ -49,7 +47,6 @@ public partial class MainWindow : Window
     private long wakeGreetingUntil;
     private long voiceDeadline;
     private readonly DispatcherTimer listenTimeout = new() { Interval = TimeSpan.FromSeconds(8) };
-    private bool avatarRegistered;
     private HwndSource? source;
     private RequestWindow? request;
     private AnswerWindow? answerWindow;
@@ -65,6 +62,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InitializeShortcutCapture();
         notifications = new OverlayNotifications(OverlayOpacity);
         MusicPlayer.Notifications = notifications;
         MusicPlayer.DownloadLifetime = scenarioLifetime.Token;
@@ -113,7 +111,7 @@ public partial class MainWindow : Window
         };
         PreviewKeyDown += (_, args) =>
         {
-            if (args.Key == Key.F11 && Keyboard.FocusedElement is not TextBox { IsReadOnly: true })
+            if (args.Key == Key.F11 && !EditingShortcut && Keyboard.FocusedElement is not TextBox { IsReadOnly: true })
             {
                 ToggleFullScreen(this, args);
                 args.Handled = true;
@@ -144,9 +142,8 @@ public partial class MainWindow : Window
         NikaVoiceVolume.Value = settings.NikaVoiceVolume is >= 0 and <= 1 ? settings.NikaVoiceVolume : 0.35;
         NikaListeningPhrases.Text = string.Join(Environment.NewLine, CurrentListeningPhrases);
         ApplyWakePhrases();
-        PreviewNikaVoiceButton.IsEnabled = nikaVoice.ListeningAvailable || nikaVoice.Available;
-        if (!PreviewNikaVoiceButton.IsEnabled)
-            PreviewNikaVoiceButton.ToolTip = "Файлы офлайн-голоса Xenia не найдены.";
+        WakeModePicker.SelectedIndex = settings.UseDedicatedWake ? 0 : 1;
+        InitializeVoiceChoice();
         Loaded += (_, _) =>
         {
             if (tray is null)
@@ -173,7 +170,7 @@ public partial class MainWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        source = PresentationSource.FromVisual(this) as HwndSource;
+        source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
         if (source is null)
         {
             ShortcutStatus.Text = "Глобальные сочетания недоступны.";
@@ -181,25 +178,7 @@ public partial class MainWindow : Window
         }
 
         source.AddHook(HandleMessage);
-        requestRegistered = RegisterShortcut(RequestHotkey, settings.Request);
-        overlayRegistered = RegisterShortcut(OverlayHotkey, settings.Overlay);
-        avatarRegistered = RegisterShortcut(AvatarHotkey, new Shortcut(Key.A, ModifierKeys.Control | ModifierKeys.Alt));
-        RegisterRecordingHotkeys();
-        AvatarShortcutHint.Text = avatarRegistered ? "Ctrl+Alt+A — показать или скрыть аватар" : "Ctrl+Alt+A недоступно";
-        UpdateShortcutLabels();
-    }
-
-    private bool RegisterShortcut(int id, Shortcut shortcut) => source is { IsDisposed: false } &&
-        RegisterHotKey(source.Handle, id, (uint)shortcut.Modifiers | 0x4000,
-            (uint)KeyInterop.VirtualKeyFromKey(shortcut.Key));
-
-    private void UpdateShortcutLabels()
-    {
-        RequestShortcut.Text = settings.Request.Label;
-        OverlayShortcut.Text = settings.Overlay.Label;
-        string requestHint = requestRegistered ? $"{RequestShortcut.Text} — панель" : "Клавиша панели недоступна";
-        string overlayHint = overlayRegistered ? $"{OverlayShortcut.Text} — оверлей" : "Клавиша оверлея недоступна";
-        ShortcutStatus.Text = $"{requestHint} · {overlayHint}";
+        InitializeHotkeys();
     }
 
     private void ToggleSettings(object sender, RoutedEventArgs e)
@@ -261,17 +240,24 @@ public partial class MainWindow : Window
 
     private void SelectAppCommand(object sender, SelectionChangedEventArgs e)
     {
+        if (e.Source != AppCommandsList)
+            return;
         if (AppCommandsList.SelectedItem is AppCommand command)
         {
             AppCommandName.Text = command.Name;
+            SetCommandShortcutDraft(command);
             AppCommandPhrases.Text = string.Join(Environment.NewLine, command.Phrases ?? []);
             LoadCommandSteps(GetEditableSteps(command));
             if (command.Responses is { Length: > 0 })
                 AddCard(new(StepKind.Speak, string.Join(Environment.NewLine, command.Responses)), false);
+            RemoveAppCommandButton.Content = command.BuiltInCommand is null ? "Удалить команду" : "Сбросить настройки команды";
+            RemoveAppCommandButton.IsEnabled = (settings.AppCommands ?? []).Contains(command);
             AppCommandStatus.Text = command.BuiltInCommand is null
                 ? "Действия выполняются сверху вниз."
                 : "Встроенное действие можно заменить, переставить или дополнить.";
         }
+        else
+            ClearAppCommandEditor();
     }
 
     private void SaveAppCommand(object sender, RoutedEventArgs e)
@@ -319,47 +305,77 @@ public partial class MainWindow : Window
         }
         var commands = (settings.AppCommands ?? []).Where(item => item != previous).ToList();
         string executable = steps.FirstOrDefault(step => step.Kind == StepKind.OpenExe)?.Argument ?? "";
-        commands.Add(new(name, executable, previous?.BuiltInCommand, null, steps, phrases.Length == 0 ? null : phrases));
-        StoreAppCommands([.. commands.OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)]);
+        var updated = new AppCommand(name, executable, previous?.BuiltInCommand, null, steps,
+            phrases.Length == 0 ? null : phrases, draftCommandShortcut);
+        if (!UpdateCommandHotkey(previous, updated))
+            return;
+        commands.Add(updated);
+        settings = settings with { AppCommands = [.. commands.OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)] };
+        RefreshAppCommands(updated);
+        AppCommandStatus.Text = SaveSettings() ? "Команда сохранена." : "Не удалось записать настройки на диск.";
+        _ = PrepareQwenAsync();
     }
 
     private void RemoveAppCommand(object sender, RoutedEventArgs e)
     {
-        if (AppCommandsList.SelectedItem is AppCommand command)
-            StoreAppCommands([.. (settings.AppCommands ?? []).Where(item => item != command)]);
+        if (AppCommandsList.SelectedItem is not AppCommand command ||
+            settings.AppCommands is not { } commands || !commands.Contains(command))
+            return;
+
+        var previousSettings = settings;
+        settings = settings with { AppCommands = [.. commands.Where(item => item != command)] };
+        if (!SaveSettings())
+        {
+            settings = previousSettings;
+            AppCommandStatus.Text = "Не удалось сохранить изменения. Команда осталась в списке.";
+            return;
+        }
+
+        UpdateCommandHotkey(command, null);
+        RefreshAppCommands(resetBuiltIn: command.BuiltInCommand);
+        AppCommandStatus.Text = command.BuiltInCommand is null
+            ? $"Команда «{command.Name}» удалена."
+            : "Настройки сброшены. Восстановлены исходная фраза и действия.";
     }
 
     private void NewAppCommand(object sender, RoutedEventArgs e)
     {
         AppCommandsList.SelectedItem = null;
-        AppCommandName.Clear();
-        AppCommandPhrases.Clear();
-
-        LoadCommandSteps(null);
+        ClearAppCommandEditor();
         AppCommandName.Focus();
         AppCommandStatus.Text = "Укажи фразу и добавь действия по порядку.";
+    }
+
+    private void ClearAppCommandEditor()
+    {
+        RemoveAppCommandButton.Content = "Удалить команду";
+        RemoveAppCommandButton.IsEnabled = false;
+        SetCommandShortcutDraft(null);
+        AppCommandName.Clear();
+        AppCommandPhrases.Clear();
+        LoadCommandSteps(null);
+        AppCommandStatus.Text = "Выбери команду или создай новую.";
     }
 
     private IEnumerable<AppCommand> VisibleAppCommands()
     {
         var saved = settings.AppCommands ?? [];
-        foreach (string command in CommandText.BuiltInExamples.Concat(MusicAndVideoCommands).Concat(ModeCommands).Distinct())
+        foreach (string command in CommandText.BuiltInExamples.Concat(MusicAndVideoCommands).Concat(ModeCommands)
+                     .Concat(DesktopCommands.Select(item => item.Phrase)).Distinct())
             yield return saved.FirstOrDefault(item => item.BuiltInCommand == command) ?? new(command, "", command);
         foreach (var command in saved.Where(item => item.BuiltInCommand is null))
             yield return command;
     }
 
-    private void RefreshAppCommands() => AppCommandsList.ItemsSource = VisibleAppCommands().ToArray();
-
-    private void StoreAppCommands(AppCommand[] commands)
+    private void RefreshAppCommands(AppCommand? selected = null, string? resetBuiltIn = null)
     {
-        settings = settings with { AppCommands = commands };
-        RefreshAppCommands();
-        AppCommandName.Clear();
-        AppCommandPhrases.Clear();
-
-        LoadCommandSteps(null);
-        AppCommandStatus.Text = SaveSettings() ? "Список команд сохранён." : "Не удалось записать настройки на диск.";
+        var visible = VisibleAppCommands().ToArray();
+        AppCommandsList.IsDropDownOpen = false;
+        AppCommandsList.ItemsSource = visible;
+        AppCommandsList.SelectedItem = selected ?? (resetBuiltIn is null ? null :
+            visible.FirstOrDefault(command => command.BuiltInCommand == resetBuiltIn));
+        if (AppCommandsList.SelectedItem is null)
+            ClearAppCommandEditor();
     }
 
     private static string NormalizeAppName(string text) => AppCommandNames.Normalize(text);
@@ -424,12 +440,24 @@ public partial class MainWindow : Window
 
     private void ResetWakePhrases(object sender, RoutedEventArgs e) => UpdateWakePhrases(null);
 
-    private void UpdateWakePhrases(string[]? phrases)
+    private async void ChangeWakeMode(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded)
+            return;
+        settings = settings with { UseDedicatedWake = WakeModePicker.SelectedIndex == 0 };
+        SaveSettings();
+        if (VoiceEnabled.IsChecked == true)
+            await RestartVoiceAsync();
+    }
+
+    private async void UpdateWakePhrases(string[]? phrases)
     {
         settings = settings with { WakePhrases = phrases };
         ApplyWakePhrases();
         WakePhrasesStatus.Text = SaveSettings() ? "Обращения сохранены." :
             "Обращения применены, но сохранить настройки не удалось.";
+        if (settings.UseDedicatedWake && VoiceEnabled.IsChecked == true)
+            await RestartVoiceAsync();
     }
 
     private bool TryStripVoiceWake(string text, out string rest) =>
@@ -461,6 +489,13 @@ public partial class MainWindow : Window
         int update = ++listeningPhraseUpdate;
         string[] phrases = CurrentListeningPhrases;
         NikaListeningStatus.Text = "Готовлю фразы…";
+        if (qwenProfile is not null)
+        {
+            await PrepareQwenAsync();
+            if (update == listeningPhraseUpdate)
+                NikaListeningStatus.Text = "Состояние подготовки указано рядом с профилем Qwen.";
+            return;
+        }
         int ready = await nikaVoice.PrepareListeningAsync(phrases);
         if (update == listeningPhraseUpdate)
             NikaListeningStatus.Text = ready == phrases.Length ? "Фразы готовы." :
@@ -469,11 +504,9 @@ public partial class MainWindow : Window
 
     private void PreviewNikaVoice(object sender, RoutedEventArgs e) => PlayNikaListening();
 
-    private bool PlayNikaListening() => nikaVoice.PlayListening(CurrentListeningPhrases,
-        NikaVoiceVolume.Value, (_, duration) => voice?.IgnorePlayback(duration));
+    private bool PlayNikaListening() => PlayConfiguredListening((_, duration) => voice?.IgnorePlayback(duration));
 
-    private bool PlayVoiceWakeGreeting() => nikaVoice.PlayListening(CurrentListeningPhrases,
-        NikaVoiceVolume.Value, (phrase, duration) =>
+    private bool PlayVoiceWakeGreeting() => PlayConfiguredListening((phrase, duration) =>
         {
             wakeGreeting = phrase;
             // The final transcript can arrive after the greeting audio has ended.
@@ -504,7 +537,7 @@ public partial class MainWindow : Window
         {
             if (avatar is null)
             {
-                avatar = new AvatarWindow();
+                avatar = new AvatarWindow(nikaVoice);
                 avatar.SetOutline(avatarOutline);
             }
             UpdateAvatarCaptureIndicators();
@@ -516,6 +549,37 @@ public partial class MainWindow : Window
         }
         else
             avatar?.Hide();
+    }
+
+    private async void PreviewAvatar(object sender, RoutedEventArgs e)
+    {
+        var button = (System.Windows.Controls.Button)sender;
+        button.IsEnabled = false;
+        var preview = new AvatarWindow(nikaVoice) { Owner = this };
+        preview.SetAppearance(1, 150);
+        preview.Left = Left + Math.Max(0, ActualWidth - preview.Width - 24);
+        preview.Top = Top + 48;
+        try
+        {
+            preview.Show();
+            await Task.Delay(2000);
+            if (!preview.IsVisible)
+                return;
+            preview.SetListening(true);
+            PlayNikaListening();
+            await Task.Delay(1800);
+            if (!preview.IsVisible)
+                return;
+            preview.SetListening(false);
+            preview.SetBusy(true);
+            await Task.Delay(1800);
+        }
+        finally
+        {
+            if (preview.IsVisible)
+                preview.Close();
+            button.IsEnabled = true;
+        }
     }
 
     private void UpdateAvatarCaptureIndicators() =>
@@ -594,57 +658,6 @@ public partial class MainWindow : Window
         MusicPlayer.Visibility = !settingsOpen && musicVisible ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private static bool TryReadShortcut(KeyEventArgs e, out Shortcut candidate)
-    {
-        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
-        candidate = new Shortcut(key, Keyboard.Modifiers);
-        if (key is Key.Tab or Key.Escape)
-            return false;
-        e.Handled = true;
-        int virtualKey = KeyInterop.VirtualKeyFromKey(key);
-        return key is not (Key.None or Key.LeftAlt or Key.RightAlt or Key.LeftCtrl or Key.RightCtrl
-            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin) &&
-            virtualKey != 0 && (candidate.Modifiers != ModifierKeys.None || virtualKey is >= 0x70 and <= 0x7B);
-    }
-
-    private void ChangeShortcut(object sender, KeyEventArgs e)
-    {
-        if (!TryReadShortcut(e, out var candidate))
-            return;
-
-        bool isRequest = ReferenceEquals(sender, RequestShortcut);
-        var previous = isRequest ? settings.Request : settings.Overlay;
-        var other = isRequest ? settings.Overlay : settings.Request;
-        if (candidate == other || Enumerable.Range(RecordHotkey, 3).Any(id => candidate == RecordingShortcut(id)))
-        {
-            SettingsStatus.Text = "Это сочетание уже назначено другому действию.";
-            return;
-        }
-
-        int id = isRequest ? RequestHotkey : OverlayHotkey;
-        bool registered = isRequest ? requestRegistered : overlayRegistered;
-        if (candidate == previous && registered)
-            return;
-        if (registered && source is { IsDisposed: false })
-            UnregisterHotKey(source.Handle, id);
-
-        bool changed = RegisterShortcut(id, candidate);
-        bool active = changed || RegisterShortcut(id, previous);
-        if (isRequest)
-            requestRegistered = active;
-        else
-            overlayRegistered = active;
-
-        if (changed)
-        {
-            settings = isRequest ? settings with { Request = candidate } : settings with { Overlay = candidate };
-            SettingsStatus.Text = SaveSettings() ? "Сочетание сохранено." : "Сочетание действует до закрытия. Сохранить настройки не удалось.";
-        }
-        else
-            SettingsStatus.Text = "Windows не приняла сочетание. Попробуй другое.";
-        UpdateShortcutLabels();
-    }
-
     private bool SaveSettings()
     {
         try
@@ -675,44 +688,14 @@ public partial class MainWindow : Window
         }
         if (message != HotkeyMessage)
             return IntPtr.Zero;
-        if (Keyboard.FocusedElement == RequestShortcut || Keyboard.FocusedElement == OverlayShortcut ||
-            Keyboard.FocusedElement == RecordingShortcutField || Keyboard.FocusedElement == ReplayToggleShortcutField ||
-            Keyboard.FocusedElement == ReplaySaveShortcutField)
+        if (EditingShortcut)
         {
+            var status = CommandShortcutField.IsKeyboardFocused ? AppCommandStatus : SettingsStatus;
+            status.Text = "Это сочетание уже назначено в Нике.";
             handled = true;
             return IntPtr.Zero;
         }
-
-        switch (wParam.ToInt32())
-        {
-            case RequestHotkey:
-                ShowRequest();
-                handled = true;
-                break;
-            case OverlayHotkey:
-                if (IsVisible)
-                    Hide();
-                else
-                    ShowOverlay();
-                handled = true;
-                break;
-            case AvatarHotkey:
-                ToggleAvatar();
-                handled = true;
-                break;
-            case RecordHotkey:
-                SetRecording(recording is null);
-                handled = true;
-                break;
-            case ReplayToggleHotkey:
-                SetReplay(replayCapture is null);
-                handled = true;
-                break;
-            case ReplaySaveHotkey:
-                _ = SaveReplayAsync("");
-                handled = true;
-                break;
-        }
+        handled = DispatchHotkey(wParam.ToInt32());
         return IntPtr.Zero;
     }
 
@@ -736,6 +719,9 @@ public partial class MainWindow : Window
 
     private void ShowRequest(bool focus = true, bool playSignal = true)
     {
+        var foreground = CaptureFocusedWindow();
+        if (foreground is not null || request is null)
+            requestWindowTarget = foreground;
         if (request is null)
         {
             request = new RequestWindow(RunCommandAsync, SuggestConfiguredCommands);
@@ -762,6 +748,7 @@ public partial class MainWindow : Window
             return;
         SetAvatarListening(true);
         voiceDeadline = Environment.TickCount64 + 8000;
+        voice?.SetCommandListening(true);
         listenTimeout.Stop();
         listenTimeout.Start();
         request?.ShowListening(true);
@@ -773,6 +760,7 @@ public partial class MainWindow : Window
         commandRecognition = null;
         SetAvatarListening(false);
         voiceDeadline = 0;
+        voice?.EndCommandListening();
         wakeUtterance = false;
         listenTimeout.Stop();
         request?.ShowListening(false);
@@ -855,7 +843,8 @@ public partial class MainWindow : Window
         VoiceInput? input = null;
         try
         {
-            input = await Task.Run(() => new VoiceInput(model, deviceNumber));
+            string[]? wakePhrases = settings.UseDedicatedWake ? activeWakePhrases : null;
+            input = await Task.Run(() => new VoiceInput(model, deviceNumber, wakePhrases));
             if (generation != voiceGeneration)
             {
                 input.Dispose();
@@ -872,9 +861,12 @@ public partial class MainWindow : Window
             voice = input;
             settings = settings with { VoiceEnabled = true };
             SaveSettings();
-            VoiceStatus.Text = commandRecognizer is null
-                ? "Распознавание Vosk. Для Whisper установи локальную модель и движок."
-                : "Микрофон включён. Команды распознаёт Whisper large-v3-turbo.";
+            string wakeMode = input.DedicatedWakeActive ? "Жду голосового обращения." : "Распознаю всю речь.";
+            if (wakePhrases is not null && !input.DedicatedWakeActive)
+                wakeMode = "Обращения недоступны для отдельного распознавания. Распознаю всю речь.";
+            else if (input.UnsupportedWakePhrases.Length > 0)
+                wakeMode += $" В словаре Vosk нет: {string.Join(", ", input.UnsupportedWakePhrases)}.";
+            VoiceStatus.Text = $"{wakeMode} Команды распознаёт {(commandRecognizer is null ? "Vosk" : "Whisper large-v3-turbo")}.";
         }
         catch (Exception error)
         {
@@ -925,6 +917,11 @@ public partial class MainWindow : Window
     {
         text = CommandText.CleanTranscript(text);
         string addressedText = WithoutVoiceWake(text);
+        if (final && IsShutdownCancellation(text))
+        {
+            notifications.Show(CancelScheduledShutdown(), new NoticeOptions());
+            return;
+        }
         if (final && commandQueue is not null && SpokenCommandQueue.IsCancellation(addressedText))
         {
             CancelCommandQueue();
@@ -988,7 +985,7 @@ public partial class MainWindow : Window
         }
         RequestWindow target = request;
         string voskText = text;
-        bool verifyWake = wakeUtterance && !wake;
+        bool verifyWake = voice?.DedicatedWakeActive != true && wakeUtterance && !wake;
         StopListening();
         if (audio is not null && commandRecognizer is { } whisper)
         {
@@ -1102,6 +1099,8 @@ public partial class MainWindow : Window
 
     private async Task<string?> RunCommandAsync(string command)
     {
+        if (IsShutdownCancellation(command))
+            return CancelScheduledShutdown();
         if (commandQueue is not null)
         {
             if (!SpokenCommandQueue.IsCancellation(command))
@@ -1110,6 +1109,8 @@ public partial class MainWindow : Window
             return null;
         }
 
+        var previousWindowTarget = focusedCommandWindow.Value;
+        focusedCommandWindow.Value = (true, request is null ? CaptureFocusedWindow() : requestWindowTarget);
         BeginActivity();
         try
         {
@@ -1134,6 +1135,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            focusedCommandWindow.Value = previousWindowTarget;
             EndActivity();
         }
     }
@@ -1204,6 +1206,11 @@ public partial class MainWindow : Window
                 if (similar.Count > 1)
                     return await RunChosenSequenceAsync(similar, onMatched);
             }
+        }
+        if (MatchDesktopCommand(command) is { } desktop)
+        {
+            onMatched(null);
+            return await RunCommandStepAsync(desktop.Command.Kind, desktop.Argument, desktop.Argument, showPlayer: false);
         }
         if (TryTelegramCommand(command, out string telegramMessage))
         {
@@ -2051,6 +2058,8 @@ public partial class MainWindow : Window
         reminderTimer.Stop();
         reminders.Clear();
         scenarioLifetime.Cancel();
+        if (PendingShutdown is { } pendingShutdown)
+            RemoveReminder(pendingShutdown);
         steamGamePicker?.Close();
         telegram?.Dispose();
         notifications.Dispose();
@@ -2073,6 +2082,8 @@ public partial class MainWindow : Window
         voice?.Dispose();
         tray?.Dispose();
         chime.Dispose();
+        qwenClosing = true;
+        qwenPreparation?.Cancel();
         nikaVoice.Dispose();
         adminSession.Dispose();
         musicSaveTimer.Stop();
@@ -2080,11 +2091,8 @@ public partial class MainWindow : Window
         SaveSettings();
         if (source is { IsDisposed: false })
         {
-            UnregisterHotKey(source.Handle, RequestHotkey);
-            UnregisterHotKey(source.Handle, OverlayHotkey);
-            UnregisterHotKey(source.Handle, AvatarHotkey);
-            foreach (int id in recordingHotkeys)
-                UnregisterHotKey(source.Handle, id);
+            foreach (int id in registeredShortcuts.Keys.ToArray())
+                UnregisterShortcut(id);
             source.RemoveHook(HandleMessage);
         }
         request?.Close();
@@ -2092,6 +2100,7 @@ public partial class MainWindow : Window
         foreach (TabItem tab in BrowserTabs.Items)
             (tab.Tag as WebView2CompositionControl)?.Dispose();
         BrowserTabs.Items.Clear();
+        extendedHotkeys?.Dispose();
         base.OnClosed(e);
     }
 

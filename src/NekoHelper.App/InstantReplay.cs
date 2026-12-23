@@ -64,7 +64,7 @@ internal sealed class InstantReplay
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
             };
             foreach (string arg in new[] { "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
-                "-f", "concat", "-safe", "1", "-i", list, "-c", "copy", temporary })
+                "-f", "concat", "-safe", "1", "-i", list, "-map", "0", "-c", "copy", temporary })
                 start.ArgumentList.Add(arg);
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить FFmpeg.");
             var error = process.StandardError.ReadToEndAsync();

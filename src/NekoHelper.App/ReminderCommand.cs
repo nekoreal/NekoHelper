@@ -42,7 +42,7 @@ internal sealed record ReminderCommand(TimeSpan Delay, string Text)
         return true;
     }
 
-    private static bool TryReadDuration(string input, out TimeSpan delay, out string remainder)
+    internal static bool TryReadDuration(string input, out TimeSpan delay, out string remainder)
     {
         input = input.Trim();
         double seconds = 0;

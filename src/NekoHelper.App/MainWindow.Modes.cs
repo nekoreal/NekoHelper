@@ -80,6 +80,7 @@ public partial class MainWindow
         settings = settings with { ModePresets = presets };
         ModeStatus.Text = SaveSettings() ? $"Настройки режима «{option.Label}» сохранены." :
             "Режим сохранён на время работы. Не удалось записать настройки на диск.";
+        _ = PrepareQwenAsync();
     }
 
     private async void ApplySelectedMode(object sender, RoutedEventArgs e)

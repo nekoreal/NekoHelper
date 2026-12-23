@@ -4,11 +4,15 @@ using System.Windows.Input;
 
 namespace NekoHelper.App;
 
-internal sealed record Shortcut(Key Key, ModifierKeys Modifiers)
+internal sealed record Shortcut(Key Key, ModifierKeys Modifiers, Key Second = Key.None, Key Third = Key.None, int MouseButton = 0)
 {
-    public string Label => Modifiers == ModifierKeys.None
-        ? Key.ToString()
-        : $"{new ModifierKeysConverter().ConvertToInvariantString(Modifiers)}+{Key}";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Extended => MouseButton != 0 || Second != Key.None;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IEnumerable<Key> Keys => new[] { Key, Second, Third }.Where(key => key != Key.None);
+    public string Label => string.Join("+", Keys.Select(key => key.ToString())
+        .Prepend(Modifiers == ModifierKeys.None ? "" : new ModifierKeysConverter().ConvertToInvariantString(Modifiers) ?? "")
+        .Append(MouseButton == 0 ? "" : $"Mouse{MouseButton + 3}").Where(part => part.Length > 0));
 }
 
 internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, double Opacity, bool ShowAvatar = true,
@@ -22,7 +26,8 @@ internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, doubl
     Dictionary<string, int>? RecordingAppLevels = null, string[]? ListeningPhrases = null,
     Dictionary<NikaMode, ModePreset>? ModePresets = null, ApplicationEventRule[]? ApplicationEvents = null, string? LastRenamedReplay = null,
     Dictionary<string, string>? SteamGameAliases = null, string[]? WakePhrases = null, bool VoiceWakeGreetingEnabled = true,
-    bool CaptureRecordingCursor = false, string RecordingCodec = "libx264", int RecordingFramesPerSecond = 30, Dictionary<string, string>? MusicTrackAliases = null)
+    bool SeparateRecordingAudioTracks = true, bool CaptureRecordingCursor = false, string RecordingCodec = "libx264", int RecordingFramesPerSecond = 30, Dictionary<string, string>? MusicTrackAliases = null,
+    Shortcut? AvatarShortcut = null, bool UseQwenVoice = false, string? QwenProfilePath = null, bool UseDedicatedWake = true)
 {
     private static readonly string SettingsFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "overlay.json");
@@ -60,7 +65,7 @@ internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, doubl
 }
 
 internal sealed record AppCommand(string Name, string ExePath, string? BuiltInCommand = null, string[]? Responses = null,
-    CommandStep[]? Steps = null, string[]? Phrases = null);
+    CommandStep[]? Steps = null, string[]? Phrases = null, Shortcut? Binding = null);
 
 internal enum StepKind
 {
@@ -68,7 +73,8 @@ internal enum StepKind
     PauseMusic, StopMusic, NextTrack, PreviousTrack, MusicLouder, MusicQuieter, ShowMusic,
     SelectTab, CloseTab, OpenInBrowser, SearchWeb, ShowOverlay, HideOverlay, Wait, Call, StartGame, SearchMusic, PlayTrack,
     StartRecording, StopRecording, ToggleRecording, StartReplay, StopReplay, ToggleReplay, SaveReplay, ShowNotification,
-    SwitchMode, PickSteamGame, SetAvatarColor, SetNotifications, ScheduleReminder, ShowLastReplay, PlayCategory, RecognizeMusic, SendTelegramMessage, AddRecordingMarker, ShowRecordingMarkers
+    SwitchMode, PickSteamGame, SetAvatarColor, SetNotifications, ScheduleReminder, ShowLastReplay, PlayCategory, RecognizeMusic, SendTelegramMessage, AddRecordingMarker, ShowRecordingMarkers,
+    ShutdownComputer, CancelShutdown, MinimizeAllWindows, MinimizeFocusedWindow, CloseFocusedWindow, PauseVideo, ResumeVideo, ToggleVideo, SendTelegramSelection
 }
 internal sealed record CommandStep(StepKind Kind, string Argument, bool ShowPlayer = false, NoticeOptions? Notification = null,
     bool SpeakTrackTitle = false, TelegramGroupTarget? TelegramGroup = null);

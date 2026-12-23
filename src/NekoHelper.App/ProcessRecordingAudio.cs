@@ -13,13 +13,15 @@ internal sealed class ProcessRecordingAudio : IDisposable
 {
     internal const int SampleRate = 44100;
     internal const int Channels = 2;
+    internal const int TrackCount = 3;
+    internal readonly record struct Source(float Gain, int Track);
     private static readonly WaveFormat Format = new(SampleRate, 16, Channels);
     private readonly NamedPipeServerStream pipe;
     private readonly CancellationTokenSource stop = new();
     public string Path { get; }
     public Task Completion { get; }
 
-    public ProcessRecordingAudio(Func<Dictionary<int, float>> findProcesses)
+    public ProcessRecordingAudio(Func<Dictionary<int, Source>> findProcesses)
     {
         string name = $"NekoHelper-Recording-{Guid.NewGuid():N}";
         Path = $@"\\.\pipe\{name}";
@@ -28,21 +30,27 @@ internal sealed class ProcessRecordingAudio : IDisposable
         Completion = Task.Run(() => CaptureAsync(findProcesses, stop.Token));
     }
 
-    private async Task CaptureAsync(Func<Dictionary<int, float>> findProcesses, CancellationToken token)
+    private async Task CaptureAsync(Func<Dictionary<int, Source>> findProcesses, CancellationToken token)
     {
         var inputs = new Dictionary<int, Input>();
         var pending = new Dictionary<int, Task<Input>>();
         var retryAfter = new Dictionary<int, long>();
-        var desired = new Dictionary<int, float>();
-        Task<Dictionary<int, float>>? scan = null;
+        var desired = new Dictionary<int, Source>();
+        Task<Dictionary<int, Source>>? scan = null;
         long nextScan = 0;
         try
         {
             await pipe.WaitForConnectionAsync(token).ConfigureAwait(false);
-            var mixer = new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels))
-                { ReadFully = true };
-            var output = new SampleToWaveProvider(mixer);
-            byte[] packet = new byte[output.WaveFormat.AverageBytesPerSecond / 50];
+            var mixers = Enumerable.Range(0, TrackCount)
+                .Select(_ => new MixingSampleProvider(WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels))
+                {
+                    ReadFully = true
+                }).ToArray();
+            int samplesPerPacket = SampleRate * Channels / 50;
+            var samples = new float[samplesPerPacket];
+            var interleaved = new float[samplesPerPacket * TrackCount];
+            var packet = new byte[interleaved.Length * sizeof(float)];
+            var inputTracks = new Dictionary<int, int>();
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
@@ -75,11 +83,12 @@ internal sealed class ProcessRecordingAudio : IDisposable
                     try
                     {
                         var input = await opening.ConfigureAwait(false);
-                        if (desired.TryGetValue(id, out float gain))
+                        if (desired.TryGetValue(id, out Source source))
                         {
-                            input.Samples.Volume = gain;
+                            input.Samples.Volume = source.Gain;
                             inputs.Add(id, input);
-                            mixer.AddMixerInput(input.Samples);
+                            inputTracks.Add(id, source.Track);
+                            mixers[source.Track].AddMixerInput(input.Samples);
                         }
                         else
                             input.Dispose();
@@ -100,14 +109,21 @@ internal sealed class ProcessRecordingAudio : IDisposable
                         retryAfter[id] = now + 4000;
                     }
                 }
-                output.Read(packet, 0, packet.Length);
+                for (int track = 0; track < TrackCount; track++)
+                {
+                    mixers[track].Read(samples, 0, samples.Length);
+                    for (int sample = 0; sample < samples.Length; sample += Channels)
+                        Array.Copy(samples, sample, interleaved, sample * TrackCount + track * Channels, Channels);
+                }
+                Buffer.BlockCopy(interleaved, 0, packet, 0, packet.Length);
                 await pipe.WriteAsync(packet, token).ConfigureAwait(false);
             }
 
             void RemoveInput(int id)
             {
                 var input = inputs[id];
-                mixer.RemoveMixerInput(input.Samples);
+                mixers[inputTracks[id]].RemoveMixerInput(input.Samples);
+                inputTracks.Remove(id);
                 inputs.Remove(id);
                 input.Dispose();
             }

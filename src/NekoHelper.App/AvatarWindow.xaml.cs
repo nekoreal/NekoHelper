@@ -10,25 +10,35 @@ public partial class AvatarWindow : Window
     private readonly BitmapSource[] frames;
     private readonly DispatcherTimer timer;
     private readonly DispatcherTimer gestures;
-    private int nextGesture;
+    private readonly DispatcherTimer speechTimer;
+    private readonly NikaVoice voice;
+    private double speechOpening;
     private bool wantsBusy;
     private bool showsBusy;
     private bool listening;
     private int frame;
     private long busySince;
 
-    public AvatarWindow()
+    internal AvatarWindow(NikaVoice voice)
     {
+        this.voice = voice;
         InitializeComponent();
         frames = LoadFrames();
-        AvatarPortrait.Prepare(frames[0]);
-        AvatarPortrait.ShowFrame(frames[0]);
+        AvatarPortrait.Prepare(frames);
+        AvatarPortrait.ShowFrame(0);
         timer = new DispatcherTimer(DispatcherPriority.Background);
         timer.Tick += (_, _) => AdvanceFrame();
         gestures = new DispatcherTimer(DispatcherPriority.Background);
         gestures.Tick += (_, _) => AnimateIdleGesture();
         IsVisibleChanged += (_, _) => ApplyPlayback();
-        Closed += (_, _) => StopPlayback();
+        speechTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(33) };
+        speechTimer.Tick += (_, _) => AnimateSpeech();
+        voice.SpeechStarted += StartSpeechAnimation;
+        Closed += (_, _) =>
+        {
+            voice.SpeechStarted -= StartSpeechAnimation;
+            StopPlayback();
+        };
         AssistantAvatar.Tag = "Idle";
         Rect desktop = SystemParameters.WorkArea;
         Left = desktop.Left + 8;
@@ -74,7 +84,34 @@ public partial class AvatarWindow : Window
             return;
         listening = value;
         if (!showsBusy)
+        {
             SetPose(false);
+            if (value)
+                AvatarPortrait.TwitchEar(false);
+        }
+    }
+
+    internal void Blink() => AvatarPortrait.Blink();
+
+    private void StartSpeechAnimation()
+    {
+        if (IsVisible && SystemParameters.ClientAreaAnimation)
+            speechTimer.Start();
+    }
+
+    private void AnimateSpeech()
+    {
+        if (!voice.IsSpeaking)
+        {
+            speechTimer.Stop();
+            speechOpening = 0;
+        }
+        else
+        {
+            double target = Math.Clamp((voice.SpeechPeak - .025) * 3.5, 0, 1);
+            speechOpening += (target - speechOpening) * (target > speechOpening ? .75 : .50);
+        }
+        AvatarPortrait.SetSpeechOpening(speechOpening);
     }
 
     private void SetPose(bool busy)
@@ -82,7 +119,7 @@ public partial class AvatarWindow : Window
         showsBusy = busy;
         AssistantAvatar.Tag = busy ? "Busy" : listening ? "Listening" : "Idle";
         frame = busy ? 2 : listening ? 1 : 0;
-        AvatarPortrait.ShowFrame(frames[frame]);
+        AvatarPortrait.ShowFrame(frame);
         ApplyPlayback();
     }
 
@@ -91,11 +128,16 @@ public partial class AvatarWindow : Window
         StopPlayback();
         if (IsVisible && SystemParameters.ClientAreaAnimation)
         {
-            timer.Interval = TimeSpan.FromMilliseconds(showsBusy ? 850 : listening ? 850 : 5400);
-            timer.Start();
-            if (!showsBusy)
+            if (voice.IsSpeaking)
+                StartSpeechAnimation();
+            if (showsBusy)
             {
-                gestures.Interval = TimeSpan.FromMilliseconds(1300);
+                timer.Interval = TimeSpan.FromMilliseconds(850);
+                timer.Start();
+            }
+            else if (!listening)
+            {
+                gestures.Interval = TimeSpan.FromMilliseconds(Random.Shared.Next(1700, 3300));
                 gestures.Start();
             }
         }
@@ -105,6 +147,9 @@ public partial class AvatarWindow : Window
     {
         timer.Stop();
         gestures.Stop();
+        speechTimer.Stop();
+        speechOpening = 0;
+        AvatarPortrait.SetSpeechOpening(0);
         AvatarPortrait.StopMotion();
     }
 
@@ -112,12 +157,11 @@ public partial class AvatarWindow : Window
     {
         if (frame != 0 || showsBusy)
             return;
-        int gesture = nextGesture++ % 4;
-        if (gesture is 0 or 2)
-            AvatarPortrait.Blink();
+        if (Random.Shared.Next(4) == 0)
+            AvatarPortrait.TwitchEar(Random.Shared.Next(2) == 0);
         else
-            AvatarPortrait.TwitchEar(gesture == 1);
-        gestures.Interval = TimeSpan.FromMilliseconds(gesture is 0 or 2 ? 1650 : 2300);
+            AvatarPortrait.Blink();
+        gestures.Interval = TimeSpan.FromMilliseconds(Random.Shared.Next(2100, 4700));
     }
 
     private void AdvanceFrame()
@@ -128,9 +172,8 @@ public partial class AvatarWindow : Window
             return;
         }
 
-        frame = showsBusy ? (frame == 2 ? 3 : 2) : (frame == 0 ? 1 : 0);
-        AvatarPortrait.ShowFrame(frames[frame]);
-        timer.Interval = TimeSpan.FromMilliseconds(showsBusy ? 850 : listening ? 850 : frame == 0 ? 5400 : 950);
+        frame = frame == 2 ? 3 : 2;
+        AvatarPortrait.ShowFrame(frame);
     }
 
     private static BitmapSource[] LoadFrames()

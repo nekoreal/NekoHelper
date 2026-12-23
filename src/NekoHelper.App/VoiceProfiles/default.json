@@ -1,0 +1,8 @@
+{
+  "id": "quiet-low",
+  "name": "Тихая с низким тембром",
+  "instructions": "A young adult woman speaking fluent native Russian in her everyday conversational voice. Natural middle pitch, clear articulation, restrained expression and believable pauses. Avoid exaggerated pitch, cutesy delivery, breathy whispering and theatrical emphasis. Quiet, steady speech in a slightly lower register. A soft, resonant tone, a relaxed pace, brief deliberate pauses, and little pitch movement.",
+  "reference_audio": "quiet-low-581413d1ca315e7d.wav",
+  "reference_text": "М? Я слушаю. О, кажется, нашла! Сейчас включу.",
+  "language": "Russian"
+}

@@ -48,8 +48,12 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
     public void ShowReminder(string text, Action snooze)
     {
         if (Enabled && !disposed)
-            Add("Напоминание", text, NoticeColor.Blue, 25, null, downloading: false, snooze: snooze);
+            Add("Напоминание", text, NoticeColor.Blue, 25, null, downloading: false, action: snooze, actionLabel: "Отложить на 5 минут");
     }
+
+    public Notice? ShowShutdown(string text, Action cancel) => Enabled && !disposed
+        ? Add("Выключение компьютера", text, NoticeColor.Amber, 15, null, downloading: false, action: cancel, actionLabel: "Отменить")
+        : null;
 
     public Notice? BeginDownload(string track) => Enabled && !disposed
         ? Add("Скачиваю музыку", track, NoticeColor.Neutral, null, null, downloading: true) : null;
@@ -75,7 +79,8 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
             StartTimer(notice);
     }
 
-    private Notice Add(string text, string? detail, NoticeColor color, int? seconds, int? opacityPercent, bool downloading, Action? snooze = null)
+    private Notice Add(string text, string? detail, NoticeColor color, int? seconds, int? opacityPercent, bool downloading,
+        Action? action = null, string? actionLabel = null)
     {
         var close = new Button
         {
@@ -103,7 +108,7 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
             content.Children.Add(new TextBlock
             {
                 Text = detail, Foreground = Brushes.LightGray, TextTrimming = TextTrimming.CharacterEllipsis,
-                TextWrapping = snooze is null ? TextWrapping.NoWrap : TextWrapping.Wrap,
+                TextWrapping = action is null ? TextWrapping.NoWrap : TextWrapping.Wrap,
                 MaxHeight = 110, Margin = new Thickness(0, 3, 0, 0)
             });
         content.Children.Add(progress);
@@ -123,16 +128,16 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
         var notice = new Notice(card, heading, progress) { Seconds = seconds };
         card.Tag = notice;
         close.Click += (_, _) => Dismiss(notice);
-        if (snooze is not null)
+        if (action is not null)
         {
-            var button = new Button { Content = "Отложить на 5 минут", HorizontalAlignment = HorizontalAlignment.Left,
+            var button = new Button { Content = actionLabel, HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0, 8, 0, 0) };
             button.Click += (_, _) =>
             {
                 if (notice.Dismissed)
                     return;
                 Dismiss(notice);
-                snooze();
+                action();
             };
             content.Children.Add(button);
         }
@@ -199,8 +204,10 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
         timer.Start();
     }
 
-    private void Dismiss(Notice notice)
+    internal void Dismiss(Notice notice)
     {
+        if (notice.Dismissed)
+            return;
         notice.Timer?.Stop();
         notice.Dismissed = true;
         notice.Progress.IsIndeterminate = false;

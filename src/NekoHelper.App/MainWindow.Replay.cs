@@ -61,6 +61,8 @@ public partial class MainWindow
 
     private string? SetReplay(bool enabled)
     {
+        if (enabled)
+            qwenPreparation?.Cancel();
         if (!enabled)
         {
             if (replayCapture is { } active && replayStop is null)

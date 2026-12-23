@@ -310,13 +310,98 @@ public partial class MainWindow
         finally { SetTelegramBusy(false); }
     }
 
-    private async Task<string?> SendTelegramAsync(string input, TelegramGroupTarget? group = null)
+    private async Task<string?> SendTelegramSelectionAsync(string recipient, TelegramGroupTarget? group)
+    {
+        var context = focusedCommandWindow.Value;
+        var target = context.IsRequest ? context.Target : CaptureFocusedWindow();
+        string? text = null;
+        if (target is not null)
+        {
+            try
+            {
+                text = await Task.Run(() => ReadTelegramSelection(target)).WaitAsync(TimeSpan.FromSeconds(1));
+            }
+            catch (TimeoutException) { }
+        }
+
+        string[] files = [];
+        byte[]? image = null;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            try
+            {
+                if (Clipboard.ContainsFileDropList())
+                {
+                    files = Clipboard.GetFileDropList().Cast<string>().ToArray();
+                    if (files.Length == 0 || files.Any(path => !Path.IsPathFullyQualified(path) || !File.Exists(path)))
+                        return "В буфере обмена есть папка или недоступный файл.";
+                }
+                else if (Clipboard.GetImage() is { } bitmap)
+                {
+                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+                    using var data = new MemoryStream();
+                    encoder.Save(data);
+                    image = data.ToArray();
+                }
+                else
+                    text = Clipboard.GetText();
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                return "Буфер обмена занят. Попробуй ещё раз.";
+            }
+        }
+        if (files.Length == 0 && image is null && string.IsNullOrWhiteSpace(text))
+            return "Выдели текст или скопируй текст, фото либо файл.";
+        recipient = recipient.Trim();
+        if (recipient.Length == 0)
+            recipient = "Избранное";
+        return await SendTelegramAsync($"{recipient}: {text}", group, files, image, text);
+    }
+
+    private static string? ReadTelegramSelection(FocusedWindow target)
+    {
+        try
+        {
+            if (GetWindowThreadProcessId(target.Handle, out uint pid) == 0 || pid != target.ProcessId)
+                return null;
+            var root = System.Windows.Automation.AutomationElement.FromHandle(target.Handle);
+            var focus = System.Windows.Automation.AutomationElement.FocusedElement;
+            if (focus?.Current.ProcessId == target.ProcessId && Read(focus) is { } selected)
+                return selected;
+            var document = root.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                new System.Windows.Automation.PropertyCondition(
+                    System.Windows.Automation.AutomationElement.ControlTypeProperty,
+                    System.Windows.Automation.ControlType.Document));
+            return Read(root) ?? Read(document);
+        }
+        catch (Exception error) when (error is System.Windows.Automation.ElementNotAvailableException
+            or System.Runtime.InteropServices.COMException or InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+
+        static string? Read(System.Windows.Automation.AutomationElement? element)
+        {
+            if (element is null || !element.TryGetCurrentPattern(System.Windows.Automation.TextPattern.Pattern, out object pattern))
+                return null;
+            return ((System.Windows.Automation.TextPattern)pattern).GetSelection()
+                .Select(range => range.GetText(4097)).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+        }
+    }
+
+    private async Task<string?> SendTelegramAsync(string input, TelegramGroupTarget? group = null,
+        string[]? files = null, byte[]? image = null, string? selectedText = null)
     {
         string recipient = "";
-        string message = input.Trim();
+        bool attachment = files is { Length: > 0 } || image is not null;
+        string message = selectedText ?? input.Trim();
+        if (attachment)
+            input = input.Split(':', 2)[0] + ": вложение";
         if (group is null && !TryTelegramMessage(input, out recipient, out message))
             return TelegramFormat + " До 4096 символов.";
-        if (message.Length is 0 or > 4096)
+        if (!attachment && (message.Length is 0 or > 4096))
             return "Введи текст сообщения до 4096 символов.";
         if (telegramBusy)
             return "Telegram уже выполняет другое действие.";
@@ -352,11 +437,28 @@ public partial class MainWindow
                 destination = $"{user.first_name} {user.last_name}".Trim() + $" ({recipient})";
             }
 
-            if (!ConfirmTelegramMessage(destination, message))
+            string preview = image is not null ? "Фото из буфера обмена" :
+                files is { Length: > 0 } ? string.Join(Environment.NewLine, files) : message;
+            if (!ConfirmTelegramMessage(destination, preview, image))
                 return "Отправка отменена.";
 
             sending = true;
-            await telegram!.SendMessageAsync(peer, message);
+            if (image is not null)
+            {
+                using var data = new MemoryStream(image, writable: false);
+                var upload = await telegram!.UploadFileAsync(data, "clipboard.png");
+                await telegram.SendMediaAsync(peer, "", upload, "photo");
+            }
+            else if (files is { Length: > 0 })
+            {
+                foreach (string path in files)
+                {
+                    var upload = await telegram!.UploadFileAsync(path);
+                    await telegram.SendMediaAsync(peer, "", upload, "application/octet-stream");
+                }
+            }
+            else
+                await telegram!.SendMessageAsync(peer, message);
             return null;
         }
         catch (TL.RpcException error)
@@ -373,7 +475,7 @@ public partial class MainWindow
         finally { SetTelegramBusy(false); }
     }
 
-    private static bool ConfirmTelegramMessage(string recipient, string message)
+    private static bool ConfirmTelegramMessage(string recipient, string message, byte[]? image = null)
     {
         var close = new System.Windows.Controls.Button { Content = "Отмена", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
         var send = new System.Windows.Controls.Button { Content = "Отправить" };
@@ -394,6 +496,15 @@ public partial class MainWindow
         System.Windows.Controls.DockPanel.SetDock(footer, System.Windows.Controls.Dock.Bottom);
         panel.Children.Add(title);
         panel.Children.Add(footer);
+        if (image is not null)
+        {
+            using var stream = new MemoryStream(image, writable: false);
+            var thumbnail = System.Windows.Media.Imaging.BitmapFrame.Create(stream,
+                System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+            var picture = new Image { Source = thumbnail, MaxHeight = 135, Margin = new Thickness(0, 0, 0, 8) };
+            DockPanel.SetDock(picture, Dock.Top);
+            panel.Children.Add(picture);
+        }
         panel.Children.Add(new System.Windows.Controls.TextBox
         {
             Text = message, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,

@@ -19,6 +19,13 @@ internal static partial class MusicTrackMatch
         string spoken = AppCommandNames.PronunciationKey(query);
         string[] words = Words(query);
         var digits = key.Where(char.IsDigit).ToArray();
+        var titlePrefixes = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int omitted = 1; omitted <= 2 && omitted < words.Length; omitted++)
+        {
+            string prefix = string.Concat(words[..^omitted]);
+            if (prefix.Length >= 7 && words[^omitted..].All(word => !word.Any(char.IsDigit)))
+                titlePrefixes.TryAdd(prefix, 92 - 4 * omitted);
+        }
         bool russianQuery = HasRussianLetters(query);
         var querySounds = words.Select(ConsonantKey).ToArray();
         var ranked = tracks.Select(track =>
@@ -27,6 +34,8 @@ internal static partial class MusicTrackMatch
             int score = match is null ? 0 : match.Score - match.Item.Penalty;
             int textScore = Rank(track.Title, track.Folder.Label, key, spoken, words);
             int overlap = Words(track.Title).Intersect(words).Sum(word => word.Length);
+            int prefixScore = MatchTitles(track.Title)
+                .Max(title => titlePrefixes.GetValueOrDefault(AppCommandNames.PronunciationKey(title)));
             bool phonetic = querySounds.Length >= 2 && querySounds.All(word => word.Length > 0) &&
                 querySounds.Sum(word => word.Length) >= 4 && russianQuery != HasRussianLetters(track.Title) &&
                 MatchTitles(track.Title).Any(title => querySounds.SequenceEqual(Words(title).Select(ConsonantKey)));
@@ -34,10 +43,11 @@ internal static partial class MusicTrackMatch
                 score = Math.Max(score, 84);
             bool compatibleNumber = digits.Length == 0 ||
                 digits.SequenceEqual(AppCommandNames.Normalize(match?.Name ?? track.Title).Where(char.IsDigit));
-            bool confident = compatibleNumber && (phonetic || match is { CanAutoLaunch: true } ||
+            bool confident = compatibleNumber && (prefixScore > 0 || phonetic || match is { CanAutoLaunch: true } ||
                 textScore >= 85 && spoken.Length >= 5);
             return new LibraryNameMatch.RankedName<LocalMusicTrack>(track, track.Title,
-                Math.Max(Math.Max(score, textScore), overlap >= 4 ? Math.Min(52, 25 + overlap) : 0), confident);
+                Math.Max(Math.Max(score, textScore),
+                    Math.Max(prefixScore, overlap >= 4 ? Math.Min(52, 25 + overlap) : 0)), confident);
         }).Where(match => match.Score > 0).OrderByDescending(match => match.Score)
             .ThenByDescending(match => match.Item.Folder.Path == currentCategory)
             .ThenBy(match => match.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();

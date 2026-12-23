@@ -35,6 +35,7 @@ public partial class MainWindow
             RecordingAppLevels = levels
         };
         RecordingCursor.IsChecked = settings.CaptureRecordingCursor;
+        RecordingSeparateAudio.IsChecked = settings.SeparateRecordingAudioTracks;
         RecordingFrameRate.ItemsSource = new[] { 30, 60 };
         RecordingFrameRate.SelectedItem = settings.RecordingFramesPerSecond == 60 ? 60 : 30;
         RecordingCodecInput.ItemsSource = RecordingCodec.All;
@@ -255,6 +256,15 @@ public partial class MainWindow
         ScheduleRecordingSettingsSave();
     }
 
+    private void RecordingSeparateAudioChanged(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded)
+            return;
+        settings = settings with { SeparateRecordingAudioTracks = RecordingSeparateAudio.IsChecked == true };
+        UpdateRecordingEstimate();
+        SaveSettings();
+    }
+
     private void RecordingCursorChanged(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded)
@@ -282,8 +292,12 @@ public partial class MainWindow
         if (RecordingQuality.SelectedItem is RecordingPreset preset)
         {
             var selection = CurrentRecordingAppSelection();
-            int audioKbps = SelectedMicrophone is not null || selection.EnabledByDefault || selection.OverrideCount > 0
-                ? ScreenRecording.AudioKbps : 0;
+            int sources = SelectedMicrophone is null ? 0 : 1;
+            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348) &&
+                (selection.EnabledByDefault || selection.OverrideCount > 0))
+                sources += ProcessRecordingAudio.TrackCount;
+            int audioTracks = sources == 0 ? 0 : settings.SeparateRecordingAudioTracks ? sources + 1 : 1;
+            int audioKbps = audioTracks * ScreenRecording.AudioKbps;
             RecordingEstimate.Text = $"Около {(preset.VideoKbps + audioKbps) * 60 / 8000.0:0.#} МБ за минуту";
         }
     }
@@ -310,11 +324,13 @@ public partial class MainWindow
         var mix = new RecordingMix(settings.RecordingMicrophoneLevel, settings.RecordingAppLevel, AppLevels());
         return ScreenRecording.Start(SelectedRecordingSource(), preset, SelectedRecordingCodec,
             microphone, CurrentRecordingAppSelection(),
-            replayFolder, mix, settings.CaptureRecordingCursor, SelectedFrameRate);
+            replayFolder, mix, settings.CaptureRecordingCursor, SelectedFrameRate, settings.SeparateRecordingAudioTracks);
     }
 
     private string? SetRecording(bool enabled)
     {
+        if (enabled)
+            qwenPreparation?.Cancel();
         if (!enabled)
         {
             if (recording is { } active)

@@ -39,8 +39,13 @@ public partial class MainWindow
 
             StopListening();
             SetAvatarListening(voice is not null);
+            voice?.SetCommandListening(true);
             try { volume = await target.AskVolumeAsync(); }
-            finally { SetAvatarListening(false); }
+            finally
+            {
+                voice?.EndCommandListening();
+                SetAvatarListening(false);
+            }
             if (volume is null)
                 return "Изменение громкости отменено.";
         }
@@ -176,6 +181,7 @@ public partial class MainWindow
         if (source is not null)
             source.Closed += CancelWithRequest;
         clarificationWindow = picker;
+        voice?.SetCommandListening(true);
         try
         {
             picker.Show();
@@ -188,6 +194,8 @@ public partial class MainWindow
         finally
         {
             clarificationWindow = null;
+            if (voiceDeadline == 0)
+                voice?.EndCommandListening();
             if (source is not null)
                 source.Closed -= CancelWithRequest;
         }

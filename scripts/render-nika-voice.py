@@ -81,7 +81,7 @@ def load_model(model_path):
     return model
 
 
-def render(text, voice_directory):
+def render(text, voice_directory, speaker="xenia"):
     if re.search(r"[A-Za-z]", text) and not re.search(r"[А-Яа-яЁё]", text):
         parts = [text]
     else:
@@ -97,7 +97,7 @@ def render(text, voice_directory):
             import torch
 
             model = load_model(voice_directory / "v5_6_ru.pt")
-            samples = model.apply_tts(text=russian_numbers(part), speaker="xenia", sample_rate=24000)
+            samples = model.apply_tts(text=russian_numbers(part), speaker=speaker, sample_rate=24000)
             pcm = array.array("h", (samples.clamp(-1, 1) * 32767).to(torch.int16).tolist())
             audio.extend(pcm.tobytes())
     return audio
@@ -109,6 +109,21 @@ def write_wave(output, pcm):
         audio.writeframes(pcm)
 
 
+def style_pcm(pcm, ffmpeg, tempo, pitch):
+    import subprocess
+
+    shifted_rate = round(24000 * 2 ** (pitch / 12))
+    compensated_tempo = tempo * 24000 / shifted_rate
+    return subprocess.run(
+        [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", "24000",
+         "-ac", "1", "-i", "pipe:0",
+         "-af", f"asetrate={shifted_rate},aresample=24000,atempo={compensated_tempo:.6f}",
+         "-f", "s16le", "pipe:1"],
+        input=pcm, capture_output=True, check=True, timeout=8,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout
+
+
 def run_worker(voice_directory):
     with redirect_stdout(sys.stderr):
         render("М? Я слушаю.", voice_directory)
@@ -116,7 +131,13 @@ def run_worker(voice_directory):
     for line in sys.stdin:
         try:
             with redirect_stdout(sys.stderr):
-                pcm = render(json.loads(line), voice_directory)
+                request = json.loads(line)
+                if isinstance(request, str):
+                    pcm = render(request, voice_directory)
+                else:
+                    pcm = render(request["text"], voice_directory, request["speaker"])
+                    if pcm and request.get("ffmpeg"):
+                        pcm = style_pcm(pcm, request["ffmpeg"], request["tempo"], request["pitch"])
             if not pcm:
                 print("", flush=True)
                 continue

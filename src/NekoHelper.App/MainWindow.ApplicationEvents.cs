@@ -122,6 +122,7 @@ public partial class MainWindow
         RefreshApplicationEventList(updated);
         RefreshApplicationEventMonitoring();
         ApplicationEventStatus.Text = SaveSettings() ? "Правило сохранено." : "Правило действует до закрытия. Настройки на диск не записаны.";
+        _ = PrepareQwenAsync();
     }
 
     private void RemoveApplicationEvent(object sender, RoutedEventArgs e)

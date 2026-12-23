@@ -1,0 +1,51 @@
+<Window x:Class="NekoHelper.App.VoiceLabWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Тест голосов Ники" Width="560" SizeToContent="Height"
+        ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
+        Background="#25262B" Foreground="#E1E1E4" FontSize="15">
+  <StackPanel Margin="22">
+    <TextBlock Text="Тест голосов" FontSize="23" FontWeight="SemiBold" />
+    <TextBlock Text="Прослушивание работает офлайн. Изменения действуют только в этом окне."
+               Margin="0,6,0,16" Foreground="#BCBEC5" TextWrapping="Wrap" />
+
+    <Label Content="_Пресет" Target="{Binding ElementName=Presets}" Foreground="#E1E1E4" />
+    <ComboBox x:Name="Presets" DisplayMemberPath="Label" SelectionChanged="PresetChanged" />
+    <Label Content="_Голос" Target="{Binding ElementName=Speakers}" Foreground="#E1E1E4" Margin="0,6,0,0" />
+    <ComboBox x:Name="Speakers" DisplayMemberPath="Label" />
+
+    <UniformGrid Columns="3" Margin="0,13,0,0">
+      <StackPanel Margin="0,0,12,0">
+        <Label Target="{Binding ElementName=Tempo}" Foreground="#E1E1E4"
+               Content="{Binding ElementName=Tempo, Path=Value}" ContentStringFormat="Темп {0:P0}" />
+        <Slider x:Name="Tempo" Minimum="0.8" Maximum="1.25" Value="1" TickFrequency="0.01"
+                IsMoveToPointEnabled="True" IsSnapToTickEnabled="True" AutomationProperties.Name="Темп" />
+      </StackPanel>
+      <StackPanel Margin="0,0,12,0">
+        <Label Target="{Binding ElementName=Pitch}" Foreground="#E1E1E4"
+               Content="{Binding ElementName=Pitch, Path=Value}" ContentStringFormat="Высота {0:+0.0;-0.0;0}" />
+        <Slider x:Name="Pitch" Minimum="-3" Maximum="3" TickFrequency="0.1"
+                IsMoveToPointEnabled="True" IsSnapToTickEnabled="True" AutomationProperties.Name="Высота в полутонах" />
+      </StackPanel>
+      <StackPanel>
+        <Label Target="{Binding ElementName=Volume}" Foreground="#E1E1E4"
+               Content="{Binding ElementName=Volume, Path=Value}" ContentStringFormat="Громкость {0:P0}" />
+        <Slider x:Name="Volume" Minimum="0" Maximum="1" Value="0.35"
+                IsMoveToPointEnabled="True" AutomationProperties.Name="Громкость" />
+      </StackPanel>
+    </UniformGrid>
+
+    <Label Content="_Пример фразы" Target="{Binding ElementName=Examples}" Foreground="#E1E1E4" Margin="0,12,0,0" />
+    <ComboBox x:Name="Examples" SelectionChanged="ExampleChanged" />
+    <TextBox x:Name="Sample" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="240"
+             Height="76" Margin="0,8,0,0" VerticalScrollBarVisibility="Auto"
+             AutomationProperties.Name="Текст для озвучивания" />
+
+    <WrapPanel Margin="0,14,0,0">
+      <Button x:Name="PlayButton" Content="Прослушать" Click="PlaySample" Padding="12,5" Margin="0,0,8,0" />
+      <Button x:Name="OriginalButton" Content="Сравнить с Xenia" Click="PlayOriginal" Padding="12,5" Margin="0,0,8,0" />
+      <Button Content="Стоп" Click="StopSample" Padding="12,5" />
+    </WrapPanel>
+    <TextBlock x:Name="Status" Foreground="#BCBEC5" Margin="0,9,0,0" MinHeight="23" TextWrapping="Wrap" />
+  </StackPanel>
+</Window>

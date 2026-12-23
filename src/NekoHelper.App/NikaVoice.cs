@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using NAudio.Wave;
+using NAudio.Wave.SampleProviders;
 
 namespace NekoHelper.App;
 
@@ -10,6 +11,12 @@ internal sealed class NikaVoice : IDisposable
 {
     private WaveOutEvent? output;
     private WaveFileReader? source;
+    private WaveOutEvent? speakingOutput;
+    private float speechPeak;
+
+    public event Action? SpeechStarted;
+    public bool IsSpeaking => speakingOutput?.PlaybackState == PlaybackState.Playing;
+    public float SpeechPeak => IsSpeaking ? Volatile.Read(ref speechPeak) : 0;
     private CancellationTokenSource? synthesis;
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim workerGate = new(1);
@@ -139,13 +146,39 @@ internal sealed class NikaVoice : IDisposable
         }
     }
 
-    private async Task<byte[]> RenderAsync(string text, CancellationToken token)
+    internal async Task<bool> PreviewAsync(string text, string speaker, double tempo, double pitch, double volume,
+        Action<TimeSpan> beforePlayback)
+    {
+        Stop();
+        using var current = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        current.CancelAfter(TimeSpan.FromSeconds(30));
+        synthesis = current;
+        try
+        {
+            string? ffmpeg = tempo == 1 && pitch == 0 ? null : ScreenRecording.ResolveTool();
+            byte[] audio = await RenderAsync(new { text, speaker, tempo, pitch, ffmpeg }, current.Token);
+            return audio.Length > 0 && !current.IsCancellationRequested &&
+                Play(() => new WaveFileReader(new MemoryStream(audio, writable: false)), volume, beforePlayback);
+        }
+        catch (Exception error) when (IsVoiceError(error))
+        {
+            Debug.WriteLine(error.Message);
+            return false;
+        }
+        finally
+        {
+            if (synthesis == current)
+                synthesis = null;
+        }
+    }
+
+    private async Task<byte[]> RenderAsync(object request, CancellationToken token)
     {
         await workerGate.WaitAsync(token);
         try
         {
             var process = await EnsureWorkerAsync(token);
-            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(text).AsMemory(), token);
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request).AsMemory(), token);
             await process.StandardInput.FlushAsync(token);
             string? reply = await process.StandardOutput.ReadLineAsync(token);
             if (reply is null)
@@ -219,6 +252,14 @@ internal sealed class NikaVoice : IDisposable
         finally { process.Dispose(); }
     }
 
+    public bool PlayClip(string path, double volume, Action<TimeSpan> beforePlayback)
+    {
+        if (volume <= 0 || lifetime.IsCancellationRequested)
+            return false;
+        synthesis?.Cancel();
+        return Play(() => new WaveFileReader(path), volume, beforePlayback, latency: 60);
+    }
+
     private bool Play(Func<WaveFileReader> open, double volume, Action<TimeSpan> beforePlayback, int latency = 100)
     {
         StopPlayback();
@@ -226,9 +267,20 @@ internal sealed class NikaVoice : IDisposable
         {
             source = open();
             output = new WaveOutEvent { Volume = (float)volume, DesiredLatency = latency };
-            output.Init(source);
+            var playing = output;
+            var samples = source.ToSampleProvider();
+            var meter = new MeteringSampleProvider(samples, samples.WaveFormat.SampleRate / 30);
+            meter.StreamVolume += (_, args) =>
+            {
+                if (ReferenceEquals(Volatile.Read(ref speakingOutput), playing))
+                    Volatile.Write(ref speechPeak, args.MaxSampleValues.Max());
+            };
+            output.Init(meter);
             beforePlayback(source.TotalTime + TimeSpan.FromMilliseconds(150));
+            Volatile.Write(ref speechPeak, 0);
+            Volatile.Write(ref speakingOutput, playing);
             output.Play();
+            SpeechStarted?.Invoke();
             return true;
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or NAudio.MmException)
@@ -253,6 +305,7 @@ internal sealed class NikaVoice : IDisposable
 
     private void StopPlayback()
     {
+        Volatile.Write(ref speakingOutput, null);
         output?.Dispose();
         source?.Dispose();
         output = null;
