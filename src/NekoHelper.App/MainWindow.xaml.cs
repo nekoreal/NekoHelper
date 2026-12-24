@@ -987,6 +987,12 @@ public partial class MainWindow : Window
         string voskText = text;
         bool verifyWake = voice?.DedicatedWakeActive != true && wakeUtterance && !wake;
         StopListening();
+        if (!verifyWake && CanUseVoskImmediately(text, alternatives, greeting))
+        {
+            await target.SubmitTranscriptAsync(text);
+            return;
+        }
+
         if (audio is not null && commandRecognizer is { } whisper)
         {
             using var recognition = new CancellationTokenSource();
