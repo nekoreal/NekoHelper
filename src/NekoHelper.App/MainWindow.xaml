@@ -1,4 +1,5 @@
 <Window x:Class="NekoHelper.App.MainWindow"
+        Icon="Assets/nika-avatar.ico"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:NekoHelper.App"
