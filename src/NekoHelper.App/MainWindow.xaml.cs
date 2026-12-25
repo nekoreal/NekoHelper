@@ -1902,7 +1902,9 @@ public partial class MainWindow : Window
     }
 
     private Task<CoreWebView2Environment> GetBrowserEnvironmentAsync() =>
-        browserEnvironment ??= CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(
+        // WebView2 can leave the pointer hidden when switching tabs after typing.
+        browserEnvironment ??= CoreWebView2Environment.CreateAsync(options: new CoreWebView2EnvironmentOptions(
+            additionalBrowserArguments: "--disable-features=HideCursorWhileTyping"), userDataFolder: Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "Browser"));
 
     private async Task AddTabAsync(Uri destination)
@@ -1921,6 +1923,14 @@ public partial class MainWindow : Window
     private async Task CreateBrowserTabAsync(Uri destination)
     {
         var view = new WebView2CompositionControl();
+        view.AddHandler(Mouse.QueryCursorEvent, new QueryCursorEventHandler((_, args) =>
+        {
+            if (args.Cursor == Cursors.None)
+            {
+                args.Cursor = Cursors.Arrow;
+                args.Handled = true;
+            }
+        }), handledEventsToo: true);
         var title = new TextBlock { Text = destination.Host, MaxWidth = 125, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center };
         var close = new Button { Content = "×", Background = System.Windows.Media.Brushes.Transparent,

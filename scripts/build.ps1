@@ -2,7 +2,8 @@
 param(
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Release',
-    [switch]$Publish
+    [switch]$Publish,
+    [switch]$BundleVosk
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,6 +33,22 @@ try {
             -p:DebugType=None -p:DebugSymbols=false `
             --output $publishDirectory
         if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
+
+        if ($BundleVosk) {
+            $modelName = 'vosk-model-small-ru-0.22'
+            $modelArchive = Join-Path $projectRoot "models/$modelName.zip"
+            if (-not (Test-Path -LiteralPath $modelArchive -PathType Leaf)) {
+                $modelArchive = Join-Path $projectRoot "artifacts/$modelName.zip"
+                Invoke-WebRequest -UseBasicParsing -Uri "https://alphacephei.com/vosk/models/$modelName.zip" -OutFile $modelArchive
+            }
+            if ((Get-FileHash -LiteralPath $modelArchive -Algorithm SHA256).Hash -ne '961D5FF98A17F4AA6DE69864D0AA71FA5BAC682301D2B5D17A3F24C5C99A46D4') {
+                throw 'Unexpected Vosk model checksum.'
+            }
+            $modelsDirectory = Join-Path $publishDirectory 'models'
+            Expand-Archive -LiteralPath $modelArchive -DestinationPath $modelsDirectory
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://www.apache.org/licenses/LICENSE-2.0.txt' `
+                -OutFile (Join-Path $modelsDirectory "$modelName/LICENSE.txt")
+        }
 
         $archive = Join-Path $projectRoot 'artifacts/NekoHelper-win-x64.zip'
         Compress-Archive -Path (Join-Path $publishDirectory '*') -DestinationPath $archive -Force
