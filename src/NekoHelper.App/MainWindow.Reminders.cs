@@ -48,7 +48,8 @@ public partial class MainWindow
         PendingReminders.ItemsSource = reminders;
         reminderTimer.Tick += async (_, _) =>
         {
-            UpdateReminderCountdowns();
+            if (PendingReminders.IsVisible)
+                UpdateReminderCountdowns();
             await DeliverDueRemindersAsync();
         };
     }

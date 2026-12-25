@@ -7,7 +7,7 @@ namespace NekoHelper.App;
 
 public partial class AvatarWindow : Window
 {
-    private readonly BitmapSource[] frames;
+    private static readonly Lazy<BitmapSource[]> SharedFrames = new(LoadFrames);
     private readonly DispatcherTimer timer;
     private readonly DispatcherTimer gestures;
     private readonly DispatcherTimer speechTimer;
@@ -23,8 +23,7 @@ public partial class AvatarWindow : Window
     {
         this.voice = voice;
         InitializeComponent();
-        frames = LoadFrames();
-        AvatarPortrait.Prepare(frames);
+        AvatarPortrait.Prepare(SharedFrames.Value);
         AvatarPortrait.ShowFrame(0);
         timer = new DispatcherTimer(DispatcherPriority.Background);
         timer.Tick += (_, _) => AdvanceFrame();

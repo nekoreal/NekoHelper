@@ -20,6 +20,7 @@ public partial class MainWindow
     private readonly Dictionary<string, bool> applicationStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<ApplicationEventRule> pendingApplicationEvents = new();
     private bool runningApplicationEvents;
+    private bool checkingApplicationEvents;
 
     private void InitializeApplicationEvents()
     {
@@ -31,7 +32,7 @@ public partial class MainWindow
         EventStepType.ItemsSource = StepOptions;
         EventStepType.SelectedIndex = 0;
         RefreshApplicationEventList();
-        applicationEventTimer.Tick += (_, _) => CheckApplicationEvents();
+        applicationEventTimer.Tick += async (_, _) => await CheckApplicationEventsAsync();
     }
 
     private void RefreshApplicationEventList(ApplicationEventRule? selected = null)
@@ -191,10 +192,25 @@ public partial class MainWindow
         return running;
     }
 
-    private void CheckApplicationEvents()
+    private async Task CheckApplicationEventsAsync()
     {
-        var names = (settings.ApplicationEvents ?? []).Select(rule => rule.ProcessName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (names.Count == 0 || ReadRunningEventProcesses(names) is not { } running)
+        if (checkingApplicationEvents || settings.ApplicationEvents is not { Length: > 0 } rules)
+            return;
+
+        var names = rules.Select(rule => rule.ProcessName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? running;
+        checkingApplicationEvents = true;
+        try
+        {
+            running = await Task.Run(() => ReadRunningEventProcesses(names));
+        }
+        finally
+        {
+            checkingApplicationEvents = false;
+        }
+
+        if (running is null || scenarioLifetime.IsCancellationRequested ||
+            !ReferenceEquals(settings.ApplicationEvents, rules))
             return;
 
         QueueApplicationEvents(names, running);

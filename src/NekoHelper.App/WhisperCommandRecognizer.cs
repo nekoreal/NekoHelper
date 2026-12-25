@@ -9,6 +9,7 @@ internal sealed class WhisperCommandRecognizer(string executable, string model, 
 {
     private const string ModelName = "ggml-large-v3-turbo-q5_0.bin";
     private const uint FailCriticalErrors = 0x0001;
+    private static readonly SemaphoreSlim RecognitionSlot = new(1, 1);
 
     [DllImport("kernel32.dll")]
     private static extern uint GetErrorMode();
@@ -40,19 +41,28 @@ internal sealed class WhisperCommandRecognizer(string executable, string model, 
 
     public async Task<string> RecognizeAsync(byte[] audio, CancellationToken cancellationToken)
     {
-        if (cudaExecutable is not null)
+        // A cancelled recognition must finish stopping its process before another loads the model.
+        await RecognitionSlot.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            try
+            if (cudaExecutable is not null)
             {
-                return await RecognizeAsync(cudaExecutable, true, audio, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    return await RecognizeAsync(cudaExecutable, true, audio, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+                    error is InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException)
+                {
+                    cudaExecutable = null;
+                }
             }
-            catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
-                error is InvalidOperationException or System.ComponentModel.Win32Exception or OperationCanceledException)
-            {
-                cudaExecutable = null;
-            }
+            return await RecognizeAsync(executable, false, audio, cancellationToken).ConfigureAwait(false);
         }
-        return await RecognizeAsync(executable, false, audio, cancellationToken).ConfigureAwait(false);
+        finally
+        {
+            RecognitionSlot.Release();
+        }
     }
 
     private async Task<string> RecognizeAsync(string engine, bool gpu, byte[] audio, CancellationToken cancellationToken)

@@ -537,7 +537,13 @@ public partial class MainWindow : Window
         {
             if (avatar is null)
             {
-                avatar = new AvatarWindow(nikaVoice);
+                var window = new AvatarWindow(nikaVoice);
+                window.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(avatar, window))
+                        avatar = null;
+                };
+                avatar = window;
                 avatar.SetOutline(avatarOutline);
             }
             UpdateAvatarCaptureIndicators();
@@ -844,13 +850,14 @@ public partial class MainWindow : Window
         try
         {
             string[]? wakePhrases = settings.UseDedicatedWake ? activeWakePhrases : null;
-            input = await Task.Run(() => new VoiceInput(model, deviceNumber, wakePhrases));
+            var whisper = WhisperCommandRecognizer.Find();
+            input = await Task.Run(() => new VoiceInput(model, deviceNumber, wakePhrases, whisper is not null));
             if (generation != voiceGeneration)
             {
                 input.Dispose();
                 return;
             }
-            commandRecognizer = WhisperCommandRecognizer.Find();
+            commandRecognizer = whisper;
             input.Transcript += (text, final, alternatives, audio) => Dispatcher.InvokeAsync(() =>
             {
                 if (generation == voiceGeneration)

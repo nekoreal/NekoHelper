@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -9,7 +10,7 @@ namespace NekoHelper.App;
 
 internal sealed record VoiceMicrophone(string Id, string Label, int? DeviceNumber);
 
-internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? wakePhrases = null) : IDisposable
+internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? wakePhrases, bool captureCommandAudio) : IDisposable
 {
     private readonly Model model = new(modelPath);
     private VoskRecognizer? recognizer;
@@ -18,8 +19,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
     private bool processingCommands;
     private long wakeListenUntil;
     private string? previousWakePartial;
-    private readonly Queue<byte[]> wakeBuffer = new();
-    private int wakeBytes;
+    private readonly AudioHistory wakeBuffer = new(76800);
     private static readonly JsonSerializerOptions GrammarJson = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly string[] IdleControls =
     [
@@ -42,8 +42,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
     private bool disposed;
     private long ignoreAudioUntil;
     private string lastPartial = string.Empty;
-    private readonly Queue<byte[]> utterance = new();
-    private int utteranceBytes;
+    private readonly AudioHistory utterance = new(32000 * 10);
     public event Action<string, bool, IReadOnlyList<string>, byte[]?>? Transcript;
     public event Action<Exception>? Failed;
 
@@ -115,7 +114,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         {
             lock (gate)
             {
-                if (disposed || Environment.TickCount64 < ignoreAudioUntil || e.BytesRecorded == 0)
+                if (disposed || Environment.TickCount64 < ignoreAudioUntil || e.BytesRecorded <= 0 || e.BytesRecorded > e.Buffer.Length || (e.BytesRecorded & 1) != 0)
                     return;
                 ProcessAudio(e.Buffer, e.BytesRecorded);
             }
@@ -141,6 +140,24 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
 
     [DllImport("libvosk", EntryPoint = "vosk_model_find_word", CallingConvention = CallingConvention.Cdecl)]
     private static extern int FindModelWord(HandleRef model, [MarshalAs(UnmanagedType.LPUTF8Str)] string word);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "handle")]
+    private static extern ref HandleRef RecognizerHandle(VoskRecognizer recognizer);
+
+    [DllImport("libvosk", EntryPoint = "vosk_recognizer_accept_waveform", CallingConvention = CallingConvention.Cdecl)]
+    private static extern unsafe int AcceptWaveform(HandleRef recognizer, byte* buffer, int length);
+
+    private static unsafe bool Decode(VoskRecognizer recognizer, byte[] buffer, int length)
+    {
+        // Keep the PCM buffer pinned only for the synchronous native call.
+        fixed (byte* samples = buffer)
+        {
+            int result = AcceptWaveform(RecognizerHandle(recognizer), samples, length);
+            if (result < 0)
+                throw new InvalidOperationException("Vosk failed to decode the audio buffer.");
+            return result == 1;
+        }
+    }
 
     private VoskRecognizer EnsureCommandRecognizer()
     {
@@ -173,12 +190,9 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
             return;
         }
 
-        wakeBuffer.Enqueue(buffer.AsSpan(0, length).ToArray());
-        wakeBytes += length;
-        while (wakeBytes > 76800 && wakeBuffer.Count > 1)
-            wakeBytes -= wakeBuffer.Dequeue().Length;
+        wakeBuffer.Append(buffer, length);
 
-        bool final = wakeRecognizer.AcceptWaveform(buffer, length);
+        bool final = Decode(wakeRecognizer, buffer, length);
         using var result = JsonDocument.Parse(final ? wakeRecognizer.Result() : wakeRecognizer.PartialResult());
         string text = result.RootElement.GetProperty(final ? "text" : "partial").GetString() ?? "";
         bool stable = final || text == previousWakePartial;
@@ -193,10 +207,9 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
             EnsureCommandRecognizer().Reset();
             wakeRecognizer.Reset();
             Transcript?.Invoke(wake, false, [], null);
-            foreach (byte[] chunk in wakeBuffer)
-                ProcessCommandAudio(chunk, chunk.Length);
+            foreach (var chunk in wakeBuffer.Chunks)
+                ProcessCommandAudio(chunk.Buffer, chunk.Length);
             wakeBuffer.Clear();
-            wakeBytes = 0;
             return;
         }
 
@@ -205,20 +218,14 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         if (IdleControls.Contains(text, StringComparer.Ordinal))
             Transcript?.Invoke(text, true, [], null);
         wakeBuffer.Clear();
-        wakeBytes = 0;
     }
 
     private void ProcessCommandAudio(byte[] buffer, int length)
     {
         var recognizer = EnsureCommandRecognizer();
-        if (Transcript is not null)
-        {
-            utterance.Enqueue(buffer.AsSpan(0, length).ToArray());
-            utteranceBytes += length;
-            while (utteranceBytes > 32000 * 10)
-                utteranceBytes -= utterance.Dequeue().Length;
-        }
-        bool final = recognizer.AcceptWaveform(buffer, length);
+        if (captureCommandAudio && Transcript is not null)
+            utterance.Append(buffer, length);
+        bool final = Decode(recognizer, buffer, length);
         using var result = JsonDocument.Parse(final ? recognizer.Result() : recognizer.PartialResult());
         string[] alternatives = final && result.RootElement.TryGetProperty("alternatives", out var variants)
             ? variants.EnumerateArray().Select(item => item.GetProperty("text").GetString() ?? string.Empty).ToArray()
@@ -232,18 +239,9 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
             byte[]? audio = null;
             if (final)
             {
-                if (heardSpeech)
-                {
-                    audio = new byte[utteranceBytes];
-                    int offset = 0;
-                    foreach (byte[] chunk in utterance)
-                    {
-                        chunk.CopyTo(audio, offset);
-                        offset += chunk.Length;
-                    }
-                }
+                if (heardSpeech && captureCommandAudio)
+                    audio = utterance.Copy();
                 utterance.Clear();
-                utteranceBytes = 0;
             }
             Transcript?.Invoke(text, final, alternatives, audio);
         }
@@ -254,10 +252,8 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         recognizer?.Reset();
         wakeRecognizer?.Reset();
         utterance.Clear();
-        utteranceBytes = 0;
         lastPartial = string.Empty;
         wakeBuffer.Clear();
-        wakeBytes = 0;
         previousWakePartial = null;
     }
 
@@ -286,10 +282,56 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
             if (disposed)
                 return;
             disposed = true;
+            wakeBuffer.Clear();
+            utterance.Clear();
         }
         microphone.Dispose();
         recognizer?.Dispose();
         wakeRecognizer?.Dispose();
         model.Dispose();
+    }
+
+    private sealed class AudioHistory(int capacity)
+    {
+        private readonly Queue<(byte[] Buffer, int Length)> chunks = new();
+        private int bytes;
+
+        public IEnumerable<(byte[] Buffer, int Length)> Chunks => chunks;
+
+        public void Append(byte[] buffer, int length)
+        {
+            while (chunks.Count > 0 && bytes + length > capacity)
+                ReturnOldest();
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(length);
+            buffer.AsSpan(0, length).CopyTo(rented);
+            chunks.Enqueue((rented, length));
+            bytes += length;
+        }
+
+        public byte[] Copy()
+        {
+            var audio = new byte[bytes];
+            int offset = 0;
+            foreach (var (buffer, length) in chunks)
+            {
+                buffer.AsSpan(0, length).CopyTo(audio.AsSpan(offset));
+                offset += length;
+            }
+            return audio;
+        }
+
+        public void Clear()
+        {
+            while (chunks.Count > 0)
+                ReturnOldest();
+        }
+
+        private void ReturnOldest()
+        {
+            var (buffer, length) = chunks.Dequeue();
+            bytes -= length;
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
     }
 }
