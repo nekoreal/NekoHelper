@@ -31,7 +31,9 @@ jobs:
         run: ./scripts/install-shazam-tool.ps1
       - name: Build and package
         shell: pwsh
-        run: ./scripts/build.ps1 -Publish -BundleVosk
+        env:
+          BUNDLE_WHISPER: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        run: ./scripts/build.ps1 -Publish -BundleVosk -BundleWhisper:($env:BUNDLE_WHISPER -eq 'true')
       - uses: actions/upload-artifact@v4
         with:
           name: NekoHelper-win-x64

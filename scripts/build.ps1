@@ -3,7 +3,8 @@ param(
     [ValidateSet('Debug', 'Release')]
     [string]$Configuration = 'Release',
     [switch]$Publish,
-    [switch]$BundleVosk
+    [switch]$BundleVosk,
+    [switch]$BundleWhisper
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,6 +49,10 @@ try {
             Expand-Archive -LiteralPath $modelArchive -DestinationPath $modelsDirectory
             Invoke-WebRequest -UseBasicParsing -Uri 'https://www.apache.org/licenses/LICENSE-2.0.txt' `
                 -OutFile (Join-Path $modelsDirectory "$modelName/LICENSE.txt")
+        }
+
+        if ($BundleWhisper) {
+            & "$PSScriptRoot/package-whisper.ps1" -PublishDirectory $publishDirectory
         }
 
         $archive = Join-Path $projectRoot 'artifacts/NekoHelper-win-x64.zip'
