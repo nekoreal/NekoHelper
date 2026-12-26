@@ -142,6 +142,8 @@ public partial class MainWindow : Window
         AvatarOpacity.Value = settings.AvatarOpacity is >= 0.35 and <= 1 ? settings.AvatarOpacity : 1;
         AvatarSize.Value = settings.AvatarSize is >= 48 and <= 160 ? settings.AvatarSize : 84;
         AvatarVisibility.IsChecked = settings.ShowAvatar;
+        CommandHistoryEnabled.IsChecked = settings.CommandHistoryEnabled;
+        ApplyCommandHistorySetting();
         ChimeEnabled.IsChecked = settings.ChimeEnabled;
         ChimeVolume.Value = settings.ChimeVolume is >= 0 and <= 1 ? settings.ChimeVolume : 0.25;
         NikaVoiceEnabled.IsChecked = settings.NikaVoiceEnabled;
@@ -865,12 +867,13 @@ public partial class MainWindow : Window
                 return;
             }
             commandRecognizer = whisper;
-            input.Transcript += (text, final, alternatives, audio) => Dispatcher.InvokeAsync(() =>
+            input.Transcript += (text, final, alternatives, audio, timing) => Dispatcher.InvokeAsync(() =>
             {
                 if (generation == voiceGeneration)
-                    HandleTranscript(final && clarificationWindow is null ? PreferKnownCommand(text, alternatives) : text, final, audio, alternatives);
+                    HandleTranscript(final && clarificationWindow is null ? PreferKnownCommand(text, alternatives) : text, final, audio, alternatives, timing);
             });
             input.Failed += error => Dispatcher.InvokeAsync(() => ReportVoiceError(generation, error));
+            input.CollectCommandTiming = settings.CommandHistoryEnabled;
             input.Start();
             voice = input;
             settings = settings with { VoiceEnabled = true };
@@ -927,7 +930,7 @@ public partial class MainWindow : Window
         VoiceStatus.Text = $"Не удалось включить распознавание: {error.Message}";
     }
 
-    private async void HandleTranscript(string text, bool final, byte[]? audio, IReadOnlyList<string> alternatives)
+    private async void HandleTranscript(string text, bool final, byte[]? audio, IReadOnlyList<string> alternatives, VoiceCommandTiming? timing)
     {
         text = CommandText.CleanTranscript(text);
         string addressedText = WithoutVoiceWake(text);
@@ -1003,7 +1006,7 @@ public partial class MainWindow : Window
         StopListening();
         if (!verifyWake && CanUseVoskImmediately(text, alternatives, greeting))
         {
-            await target.SubmitTranscriptAsync(text);
+            await SubmitWithTimingAsync(target, text, timing);
             return;
         }
 
@@ -1011,6 +1014,7 @@ public partial class MainWindow : Window
         {
             using var recognition = new CancellationTokenSource();
             commandRecognition = recognition;
+            long whisperStarted = settings.CommandHistoryEnabled ? Stopwatch.GetTimestamp() : 0;
             BeginActivity();
             target.ShowVoiceStatus("Распознаю команду…");
             try
@@ -1072,6 +1076,8 @@ public partial class MainWindow : Window
             }
             finally
             {
+                if (whisperStarted != 0 && settings.CommandHistoryEnabled)
+                    timing = (timing ?? new(null, null)) with { Whisper = Stopwatch.GetElapsedTime(whisperStarted) };
                 if (commandRecognition == recognition)
                     commandRecognition = null;
                 EndActivity();
@@ -1106,7 +1112,7 @@ public partial class MainWindow : Window
             text = PreferMusicTrackTranscript(PreferMusicCategoryTranscript(text, candidates), candidates);
         }
         if (request == target)
-            await target.SubmitTranscriptAsync(text);
+            await SubmitWithTimingAsync(target, text, timing);
     }
 
     private void ShowMusicPlayer()
@@ -1117,14 +1123,18 @@ public partial class MainWindow : Window
         Show();
     }
 
-    private async Task<string?> RunCommandAsync(string command)
+    private async Task<string?> RunCommandCoreAsync(string command, Action<string>? selected)
     {
         if (IsShutdownCancellation(command))
+        {
+            selected?.Invoke("Отменить выключение компьютера");
             return CancelScheduledShutdown();
+        }
         if (commandQueue is not null)
         {
             if (!SpokenCommandQueue.IsCancellation(command))
                 return "Очередь уже выполняется.";
+            selected?.Invoke("Отменить очередь команд");
             CancelCommandQueue();
             return null;
         }
@@ -1136,7 +1146,7 @@ public partial class MainWindow : Window
         {
             var commands = SpokenCommandQueue.Split(command);
             if (commands.Length == 1)
-                return await ExecuteCommandAsync(command, _ => { });
+                return await ExecuteCommandAsync(command, match => { if (match is not null) selected?.Invoke(match.Name); }, route: selected);
 
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(scenarioLifetime.Token);
             var source = request;
@@ -1144,7 +1154,7 @@ public partial class MainWindow : Window
             try
             {
                 return await SpokenCommandQueue.RunAsync(commands,
-                    item => ExecuteCommandAsync(item, _ => { }, waitForAnswer: true),
+                    item => ExecuteCommandAsync(item, match => { if (match is not null) selected?.Invoke(match.Name); }, waitForAnswer: true, route: selected),
                     index => source?.ShowVoiceStatus($"Выполняю команду {index} из {commands.Length}…"),
                     cancellation.Token);
             }
@@ -1184,7 +1194,7 @@ public partial class MainWindow : Window
     }
 
     private async Task<string?> ExecuteCommandAsync(string command, Action<AppCommand?> onMatched, bool allowSequences = true,
-        bool waitForAnswer = false)
+        bool waitForAnswer = false, Action<string>? route = null)
     {
         if (CommandText.TryStripWake(command, out string spoken))
             command = spoken;
@@ -1230,54 +1240,68 @@ public partial class MainWindow : Window
         if (MatchDesktopCommand(command) is { } desktop)
         {
             onMatched(null);
+            route?.Invoke(desktop.Command.Phrase);
             return await RunCommandStepAsync(desktop.Command.Kind, desktop.Argument, desktop.Argument, showPlayer: false);
         }
         if (TryTelegramCommand(command, out string telegramMessage))
         {
             onMatched(null);
+            route?.Invoke("Отправить в Telegram");
             return await SendTelegramAsync(telegramMessage);
         }
         if (ReminderCommand.TryParse(command, out _))
         {
             onMatched(null);
+            route?.Invoke("Установить напоминание");
             return ScheduleReminderCommand(command);
         }
         if (TryModeCommand(command, out var mode))
         {
             onMatched(null);
+            route?.Invoke(CommandForMode(mode));
             return await SwitchModeAsync(mode);
         }
         if (MusicRecognition.TryCommand(command, out string musicSource))
         {
             onMatched(null);
+            route?.Invoke("Распознать музыку");
             return StartMusicRecognition(musicSource);
         }
         command = ResolveMediaAlias(command, out AppCommand? mediaCommand);
         if (TryRecordingCommand(command, out var recordingAction, out string recordingArgument))
         {
             onMatched(mediaCommand);
+            if (mediaCommand is null)
+                route?.Invoke("Управление записью или повтором");
             return await RunCommandStepAsync(recordingAction, recordingArgument, recordingArgument, showPlayer: false);
         }
         if (TryVideoQuery(command, out string videoQuery))
         {
             onMatched(mediaCommand);
+            if (mediaCommand is null)
+                route?.Invoke("Поиск видео");
             return await OpenVideoSearchAsync(videoQuery);
         }
         if (TryMusicSearchQuery(command, out string musicSearch))
         {
             onMatched(mediaCommand);
+            if (mediaCommand is null)
+                route?.Invoke("Поиск музыки");
             MusicPlayer.ShowMusicSearch(musicSearch);
             return null;
         }
         if (IsHideOverlayCommand(command))
         {
             onMatched(null);
+            route?.Invoke("Скрыть оверлей");
             HideAllOverlayWindows();
             return null;
         }
         if (MusicCommand.Parse(command) is { } music)
         {
             onMatched(mediaCommand);
+            if (mediaCommand is null)
+                route?.Invoke(MusicHistoryLabel(music.Action));
             if (music.Action == MusicAction.Show)
                 ShowMusicPlayer();
             return music.Action switch
@@ -1325,6 +1349,8 @@ public partial class MainWindow : Window
         var configured = overrides.FirstOrDefault(item => CommandText.Parse(item.BuiltInCommand!) == parsed) ??
             overrides.FirstOrDefault(item => CommandText.Parse(item.BuiltInCommand!) == new CommandText(parsed.Kind, ""));
         onMatched(configured);
+        if (configured is null && parsed.Kind != CommandKind.Question)
+            route?.Invoke(CommandHistoryLabel(parsed.Kind, target));
         if (configured is { ExePath.Length: > 0 } && CommandText.Parse(configured.BuiltInCommand!) == parsed)
             return await LaunchCustomAppAsync(configured);
         if (parsed.Kind == CommandKind.CloseApp)
@@ -1379,6 +1405,7 @@ public partial class MainWindow : Window
                 if (similar.Count > 1)
                     return await RunChosenSequenceAsync(similar, onMatched);
             }
+            route?.Invoke("Ответ Google");
             var answer = ShowGoogleAnswerAsync(destination, target);
             if (waitForAnswer)
                 await answer;
@@ -1394,12 +1421,14 @@ public partial class MainWindow : Window
     {
         answerWindow?.Close();
         using var cancellation = new CancellationTokenSource();
-        var card = new AnswerWindow(() =>
+        void OpenResults(Uri page)
         {
-            Show();
-            Activate();
-            _ = AddTabAsync(destination);
-        });
+            ShowOverlay();
+            _ = AddTabAsync(page);
+        }
+        var card = new AnswerWindow(() => OpenResults(destination));
+        string displayQuestion = question.Length <= 160 ? question : question[..159] + "…";
+        card.SetStatus($"Запрос · {displayQuestion}");
         answerWindow = card;
         card.Closed += (_, _) =>
         {
@@ -1412,11 +1441,11 @@ public partial class MainWindow : Window
         GoogleOverview? overview = null;
         using (var lookup = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token))
         {
-            lookup.CancelAfter(TimeSpan.FromSeconds(18));
+            lookup.CancelAfter(TimeSpan.FromSeconds(12));
             try
             {
                 var environment = await GetBrowserEnvironmentAsync().WaitAsync(lookup.Token);
-                overview = await GoogleAnswer.FindAsync(destination, question, environment, lookup.Token);
+                overview = await GoogleAnswer.FindAsync(destination, environment, lookup.Token);
             }
             catch (Exception error) when (error is OperationCanceledException or InvalidOperationException or
                                           System.Runtime.InteropServices.COMException or System.Text.Json.JsonException)
@@ -1424,17 +1453,32 @@ public partial class MainWindow : Window
                 System.Diagnostics.Debug.WriteLine(error.Message);
             }
         }
-        if (!cancellation.IsCancellationRequested)
+        if (cancellation.IsCancellationRequested)
+            return;
+        if (overview is null)
         {
-            string? text = overview?.Text;
-            card.SetAnswer(text ?? "Не удалось найти обзор, подходящий к вопросу. Можно открыть результаты поиска.",
-                overview?.Images ?? []);
-            if (text is not null && NikaVoiceEnabled.IsChecked == true && NikaVoiceVolume.Value > 0)
-                await nikaVoice.SpeakAsync(text, NikaVoiceVolume.Value, duration =>
-                    card.CloseAfter(duration + TimeSpan.FromSeconds(2)));
-            if (!cancellation.IsCancellationRequested && (text is null || !card.HasCloseTimer))
-                card.CloseAfter(TimeSpan.FromSeconds(15));
+            card.Close();
+            OpenResults(destination);
+            return;
         }
+
+        card.SetStatus($"Запрос · {displayQuestion}\nИсточник · Обзор Google");
+        if (overview.Source is { } source)
+        {
+            var sourceButton = card.AddSecondaryAction(_ =>
+            {
+                card.Close();
+                OpenResults(source);
+            });
+            sourceButton.Content = "Открыть источник";
+            sourceButton.ToolTip = source.Host;
+        }
+        card.SetAnswer(overview.Text, overview.Images);
+        if (NikaVoiceEnabled.IsChecked == true && NikaVoiceVolume.Value > 0)
+            await nikaVoice.SpeakAsync(overview.Text, NikaVoiceVolume.Value, duration =>
+                card.CloseAfter(duration + TimeSpan.FromSeconds(2)));
+        if (!cancellation.IsCancellationRequested && !card.HasCloseTimer)
+            card.CloseAfter(TimeSpan.FromSeconds(15));
         await Task.Delay(Timeout.Infinite, cancellation.Token).ContinueWith(_ => { }, TaskScheduler.Default);
     }
 

@@ -43,7 +43,10 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
     private long ignoreAudioUntil;
     private string lastPartial = string.Empty;
     private readonly AudioHistory utterance = new(32000 * 10);
-    public event Action<string, bool, IReadOnlyList<string>, byte[]?>? Transcript;
+    public volatile bool CollectCommandTiming = true;
+    private TimeSpan voskTime;
+    private long lastPartialAt;
+    public event Action<string, bool, IReadOnlyList<string>, byte[]?, VoiceCommandTiming?>? Transcript;
     public event Action<Exception>? Failed;
 
     public static IReadOnlyList<VoiceMicrophone> ListMicrophones()
@@ -206,7 +209,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
             processingCommands = true;
             EnsureCommandRecognizer().Reset();
             wakeRecognizer.Reset();
-            Transcript?.Invoke(wake, false, [], null);
+            Transcript?.Invoke(wake, false, [], null, null);
             foreach (var chunk in wakeBuffer.Chunks)
                 ProcessCommandAudio(chunk.Buffer, chunk.Length);
             wakeBuffer.Clear();
@@ -216,7 +219,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         if (!final)
             return;
         if (IdleControls.Contains(text, StringComparer.Ordinal))
-            Transcript?.Invoke(text, true, [], null);
+            Transcript?.Invoke(text, true, [], null, null);
         wakeBuffer.Clear();
     }
 
@@ -225,6 +228,8 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         var recognizer = EnsureCommandRecognizer();
         if (captureCommandAudio && Transcript is not null)
             utterance.Append(buffer, length);
+        bool collectTiming = CollectCommandTiming;
+        long started = collectTiming ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         bool final = Decode(recognizer, buffer, length);
         using var result = JsonDocument.Parse(final ? recognizer.Result() : recognizer.PartialResult());
         string[] alternatives = final && result.RootElement.TryGetProperty("alternatives", out var variants)
@@ -232,6 +237,13 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
             : [];
         string text = alternatives.FirstOrDefault() ??
             (result.RootElement.TryGetProperty(final ? "text" : "partial", out var field) ? field.GetString() : null) ?? string.Empty;
+        if (collectTiming)
+            voskTime += System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        else
+        {
+            voskTime = TimeSpan.Zero;
+            lastPartialAt = 0;
+        }
         if (final || text != lastPartial)
         {
             bool heardSpeech = !string.IsNullOrWhiteSpace(text) || !string.IsNullOrWhiteSpace(lastPartial);
@@ -243,7 +255,16 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
                     audio = utterance.Copy();
                 utterance.Clear();
             }
-            Transcript?.Invoke(text, final, alternatives, audio);
+            var timing = final && collectTiming ? new VoiceCommandTiming(voskTime, lastPartialAt == 0 ? null :
+                System.Diagnostics.Stopwatch.GetElapsedTime(lastPartialAt)) : null;
+            if (final)
+            {
+                voskTime = TimeSpan.Zero;
+                lastPartialAt = 0;
+            }
+            else if (collectTiming && text.Length > 0)
+                lastPartialAt = System.Diagnostics.Stopwatch.GetTimestamp();
+            Transcript?.Invoke(text, final, alternatives, audio, timing);
         }
     }
 
@@ -253,6 +274,8 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         wakeRecognizer?.Reset();
         utterance.Clear();
         lastPartial = string.Empty;
+        voskTime = TimeSpan.Zero;
+        lastPartialAt = 0;
         wakeBuffer.Clear();
         previousWakePartial = null;
     }

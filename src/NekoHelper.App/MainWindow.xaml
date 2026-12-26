@@ -101,6 +101,7 @@
       <Button DockPanel.Dock="Right" x:Name="FullScreenButton" Content="□" ToolTip="На весь экран · F11" Click="ToggleFullScreen" Padding="9,3" Margin="0,0,5,0" />
       <Button DockPanel.Dock="Left" Content="Настройки" Click="ToggleSettings" Padding="10,3" Margin="0,0,12,0" />
       <Button DockPanel.Dock="Left" Content="Музыка" Click="ToggleMusic" Padding="10,3" Margin="0,0,12,0" />
+      <Button DockPanel.Dock="Left" x:Name="CommandHistoryButton" Content="История" Click="OpenCommandHistory" Padding="10,3" Margin="0,0,8,0" />
       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0">
         <Label Content="_Прозрачность" Target="{Binding ElementName=OverlayOpacity}" Foreground="#E1E1E4" />
         <Slider x:Name="OverlayOpacity" Style="{StaticResource OpacitySlider}" Width="130"
@@ -649,6 +650,8 @@
                         Value="{Binding ElementName=OverlayOpacity, Path=Value, Mode=TwoWay}" />
               </DockPanel>
               <CheckBox x:Name="RememberSize" Content="Запоминать размер оверлея" Foreground="#E1E1E4" Margin="0,12,0,0" Click="RememberSizeChanged" />
+              <CheckBox x:Name="CommandHistoryEnabled" Content="Сохранять историю команд за сеанс"
+                        Foreground="#E1E1E4" Margin="0,18,0,0" Checked="ChangeCommandHistory" Unchecked="ChangeCommandHistory" />
               <CheckBox x:Name="AvatarVisibility" Content="Показывать аватар на экране"
                         Foreground="#E1E1E4" Margin="0,18,0,0" Checked="SetAvatarVisibility" Unchecked="SetAvatarVisibility" />
               <TextBlock x:Name="AvatarShortcutHint" Foreground="#BCBEC5" Margin="0,6,0,0" />
