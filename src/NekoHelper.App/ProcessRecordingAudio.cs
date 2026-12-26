@@ -14,7 +14,10 @@ internal sealed class ProcessRecordingAudio : IDisposable
     internal const int SampleRate = 44100;
     internal const int Channels = 2;
     internal const int TrackCount = 3;
-    internal readonly record struct Source(float Gain, int Track);
+    internal readonly record struct Source(string Name, float Gain, int Track);
+    private readonly HashSet<string> affectedApplications = new(StringComparer.OrdinalIgnoreCase);
+    internal string? Warning => affectedApplications.Count == 0 ? null :
+        $"Звук мог пропасть в части записи: {string.Join(", ", affectedApplications.Order())}.";
     private static readonly WaveFormat Format = new(SampleRate, 16, Channels);
     private readonly NamedPipeServerStream pipe;
     private readonly CancellationTokenSource stop = new();
@@ -51,6 +54,7 @@ internal sealed class ProcessRecordingAudio : IDisposable
             var interleaved = new float[samplesPerPacket * TrackCount];
             var packet = new byte[interleaved.Length * sizeof(float)];
             var inputTracks = new Dictionary<int, int>();
+            var failedInputs = new List<int>();
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
@@ -96,24 +100,35 @@ internal sealed class ProcessRecordingAudio : IDisposable
                     catch (Exception error) when (error is COMException or TimeoutException)
                     {
                         Debug.WriteLine(error);
+                        if (desired.TryGetValue(id, out Source source))
+                            affectedApplications.Add(source.Name);
                         retryAfter[id] = now + 4000;
                     }
                 }
-                foreach (var (id, input) in inputs.ToArray())
+                foreach (var (id, input) in inputs)
                 {
                     try { input.Read(); }
                     catch (COMException error)
                     {
                         Debug.WriteLine(error);
-                        RemoveInput(id);
+                        if (desired.TryGetValue(id, out Source source))
+                            affectedApplications.Add(source.Name);
+                        failedInputs.Add(id);
                         retryAfter[id] = now + 4000;
                     }
                 }
+                foreach (int id in failedInputs)
+                    RemoveInput(id);
+                failedInputs.Clear();
                 for (int track = 0; track < TrackCount; track++)
                 {
                     mixers[track].Read(samples, 0, samples.Length);
                     for (int sample = 0; sample < samples.Length; sample += Channels)
-                        Array.Copy(samples, sample, interleaved, sample * TrackCount + track * Channels, Channels);
+                    {
+                        int index = sample * TrackCount + track * Channels;
+                        interleaved[index] = samples[sample];
+                        interleaved[index + 1] = samples[sample + 1];
+                    }
                 }
                 Buffer.BlockCopy(interleaved, 0, packet, 0, packet.Length);
                 await pipe.WriteAsync(packet, token).ConfigureAwait(false);

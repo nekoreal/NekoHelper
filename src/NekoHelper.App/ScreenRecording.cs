@@ -52,6 +52,7 @@ internal sealed record RecordingCodec(string Label, string Encoder, string[] Opt
     public static readonly RecordingCodec[] All =
     [
         new("H.264 · процессор", "libx264", ["-preset", "ultrafast"]),
+        new("H.264 · NVIDIA NVENC", "h264_nvenc", ["-preset", "p2", "-tune", "ll", "-rc-lookahead", "0"]),
         new("H.265 (HEVC) · процессор", "libx265",
             ["-preset", "ultrafast", "-x265-params", "open-gop=0:log-level=error"]),
         new("AV1 · процессор", "libaom-av1",
@@ -218,7 +219,7 @@ internal sealed class ScreenRecording : IDisposable
             (selection.EnabledByDefault || selection.OverrideCount > 0)
             ? new ProcessRecordingAudio(() => RecordingApplication.Find(audioSessionsOnly: true)
                 .Where(app => selection.Includes(app.Name)).SelectMany(app => app.ProcessIds.Select(id => (id, app.Name)))
-                .DistinctBy(process => process.id).ToDictionary(process => process.id, process => new ProcessRecordingAudio.Source(mix.AppGain(process.Name),
+                .DistinctBy(process => process.id).ToDictionary(process => process.id, process => new ProcessRecordingAudio.Source(process.Name, mix.AppGain(process.Name),
                     TrackFor(process.id, process.Name, source.ProcessId))))
             : null;
         if (appAudio is not null)
@@ -334,6 +335,7 @@ internal sealed class ScreenRecording : IDisposable
                 audioError = $"Звук приложений: {ex.Message}";
             }
         }
+        audioError ??= applicationAudio?.Warning;
         if (segmented)
             return process.ExitCode == 0 ? audioError : Failure();
 
@@ -371,8 +373,12 @@ internal sealed class ScreenRecording : IDisposable
             : audioError ?? "Запись завершилась без видео.";
     }
 
+    public bool WasStopRequested { get; private set; }
+    public bool ExitedWithError => process.ExitCode != 0;
+
     public async Task StopAsync()
     {
+        WasStopRequested = true;
         if (process.HasExited)
             return;
         try

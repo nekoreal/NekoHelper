@@ -15,6 +15,7 @@ public partial class MainWindow
     private Task? replayStop;
     private Task? replayObservation;
     private Task<string>? replayExport;
+    private bool replayNeedsRecovery;
     private readonly DispatcherTimer replayTrim = new() { Interval = TimeSpan.FromSeconds(2) };
 
     private void InitializeReplay()
@@ -44,6 +45,7 @@ public partial class MainWindow
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ReplayStatus.Text = $"Не удалось очистить буфер. {ex.Message}";
+            replayNeedsRecovery = true;
             SetReplay(false);
         }
     }
@@ -77,6 +79,7 @@ public partial class MainWindow
             return null;
         try
         {
+            replayNeedsRecovery = false;
             replay = new InstantReplay(settings.ReplayMinutes);
             replayCapture = StartCapture(replay.Folder);
             UpdateAvatarCaptureIndicators();
@@ -99,6 +102,7 @@ public partial class MainWindow
 
     private async Task ObserveReplayAsync(ScreenRecording capture, InstantReplay buffer)
     {
+        bool canCleanBuffer = true;
         using (capture)
         try
         {
@@ -109,10 +113,12 @@ public partial class MainWindow
             ReplaySaveButton.IsEnabled = false;
             replayStop = Task.CompletedTask;
             UpdateAvatarCaptureIndicators();
-            ReplayStatus.Text = error is null ? "Буфер повтора выключен." : $"Ошибка повтора · {error}";
+            replayNeedsRecovery |= !capture.WasStopRequested || capture.ExitedWithError;
+            ReplayStatus.Text = error is null ? "Буфер повтора выключен." : $"Повтор · {error}";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or COMException)
         {
+            replayNeedsRecovery = true;
             ReplayStatus.Text = $"Ошибка повтора · {ex.Message}";
         }
         finally
@@ -126,7 +132,30 @@ public partial class MainWindow
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception
                     or InvalidOperationException or OperationCanceledException) { }
             }
-            CleanupReplay(buffer);
+            if (replayNeedsRecovery)
+            {
+                try
+                {
+                    if (buffer.HasCompletedSegment)
+                    {
+                        replayExport = buffer.SaveAsync(0, scenarioLifetime.Token);
+                        string recovered = await replayExport;
+                        ReplayStatus.Text += $" Восстановлен повтор · {Path.GetFileName(recovered)}";
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception
+                    or InvalidOperationException or OperationCanceledException)
+                {
+                    canCleanBuffer = false;
+                    ReplayStatus.Text += $" Сегменты сохранены в {buffer.Folder}";
+                }
+                finally
+                {
+                    replayExport = null;
+                }
+            }
+            if (canCleanBuffer)
+                CleanupReplay(buffer);
             replayCapture = null;
             replay = null;
             replayStop = null;
@@ -152,7 +181,7 @@ public partial class MainWindow
             ReplayStatus.Text = "Сохраняю повтор…";
             try
             {
-                replayExport = replay.SaveAsync(seconds, scenarioLifetime.Token);
+                replayExport = replay.SaveAsync(seconds, scenarioLifetime.Token, waitForCurrentSegment: true);
                 string file = await replayExport;
                 ReplayStatus.Text = $"Сохранено · {Path.GetFileName(file)}";
             }
@@ -236,7 +265,8 @@ public partial class MainWindow
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception
                 or InvalidOperationException or OperationCanceledException) { }
         }
-        CleanupReplay(replay);
+        if (!replayNeedsRecovery)
+            CleanupReplay(replay);
     }
 
     private static void CleanupReplay(InstantReplay? buffer)

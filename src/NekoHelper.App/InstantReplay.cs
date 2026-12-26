@@ -45,8 +45,19 @@ internal sealed class InstantReplay
         return seconds <= 600 ? seconds : null;
     }
 
-    public async Task<string> SaveAsync(int seconds, CancellationToken token)
+    public async Task<string> SaveAsync(int seconds, CancellationToken token, bool waitForCurrentSegment = false)
     {
+        if (waitForCurrentSegment)
+        {
+            string? lastCompleted = Completed().FirstOrDefault();
+            long deadline = Environment.TickCount64 + (SegmentSeconds * 1000) + 500;
+            while (Environment.TickCount64 < deadline)
+            {
+                await Task.Delay(100, token).ConfigureAwait(false);
+                if (Completed().FirstOrDefault() != lastCompleted)
+                    break;
+            }
+        }
         seconds = seconds == 0 ? capacity : Math.Min(seconds, capacity);
         var files = Completed().Take(seconds / SegmentSeconds).Reverse().ToArray();
         if (files.Length == 0)
@@ -63,7 +74,7 @@ internal sealed class InstantReplay
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
             };
-            foreach (string arg in new[] { "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
+            foreach (string arg in new[] { "-hide_banner", "-loglevel", "error", "-xerror", "-nostdin", "-n",
                 "-f", "concat", "-safe", "1", "-i", list, "-map", "0", "-c", "copy", temporary })
                 start.ArgumentList.Add(arg);
             using var process = Process.Start(start) ?? throw new InvalidOperationException("Не удалось запустить FFmpeg.");
