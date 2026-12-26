@@ -39,7 +39,7 @@ public partial class MainWindow
                 match.Command.Steps is not [{ Argument.Length: 0 } step])
                 return null;
             return step.Kind is StepKind.ShowOverlay or StepKind.HideOverlay or StepKind.ShowMusic or
-                StepKind.PauseMusic or StepKind.StopMusic or StepKind.NextTrack or StepKind.PreviousTrack or
+                StepKind.PauseMusic or StepKind.StopMusic or StepKind.NextTrack or StepKind.PreviousTrack or StepKind.ToggleMusicOrder or
                 StepKind.MusicLouder or StepKind.MusicQuieter or StepKind.Music
                 ? (step.Kind, match.Command) : null;
         }
@@ -55,6 +55,7 @@ public partial class MainWindow
             { Action: MusicAction.Stop } => (StepKind.StopMusic, null),
             { Action: MusicAction.Next } => (StepKind.NextTrack, null),
             { Action: MusicAction.Previous } => (StepKind.PreviousTrack, null),
+            { Action: MusicAction.ToggleOrder } => (StepKind.ToggleMusicOrder, null),
             { Action: MusicAction.Louder } => (StepKind.MusicLouder, null),
             { Action: MusicAction.Quieter } => (StepKind.MusicQuieter, null),
             _ => null

@@ -27,7 +27,8 @@ internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, doubl
     Dictionary<NikaMode, ModePreset>? ModePresets = null, ApplicationEventRule[]? ApplicationEvents = null, string? LastRenamedReplay = null,
     Dictionary<string, string>? SteamGameAliases = null, string[]? WakePhrases = null, bool VoiceWakeGreetingEnabled = true,
     bool SeparateRecordingAudioTracks = true, bool CaptureRecordingCursor = false, string RecordingCodec = "libx264", int RecordingFramesPerSecond = 30, Dictionary<string, string>? MusicTrackAliases = null,
-    Shortcut? AvatarShortcut = null, bool UseQwenVoice = false, string? QwenProfilePath = null, bool UseDedicatedWake = true)
+    Shortcut? AvatarShortcut = null, bool UseQwenVoice = false, string? QwenProfilePath = null, bool UseDedicatedWake = true,
+    Dictionary<string, MusicPlaybackPreference>? MusicPlayback = null)
 {
     private static readonly string SettingsFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "overlay.json");
@@ -74,8 +75,10 @@ internal enum StepKind
     SelectTab, CloseTab, OpenInBrowser, SearchWeb, ShowOverlay, HideOverlay, Wait, Call, StartGame, SearchMusic, PlayTrack,
     StartRecording, StopRecording, ToggleRecording, StartReplay, StopReplay, ToggleReplay, SaveReplay, ShowNotification,
     SwitchMode, PickSteamGame, SetAvatarColor, SetNotifications, ScheduleReminder, ShowLastReplay, PlayCategory, RecognizeMusic, SendTelegramMessage, AddRecordingMarker, ShowRecordingMarkers,
-    ShutdownComputer, CancelShutdown, MinimizeAllWindows, MinimizeFocusedWindow, CloseFocusedWindow, PauseVideo, ResumeVideo, ToggleVideo, SendTelegramSelection
+    ShutdownComputer, CancelShutdown, MinimizeAllWindows, MinimizeFocusedWindow, CloseFocusedWindow, PauseVideo, ResumeVideo, ToggleVideo, SendTelegramSelection, ToggleMusicOrder
 }
+internal sealed record MusicPlaybackPreference(string? Track, bool Shuffle);
+
 internal sealed record CommandStep(StepKind Kind, string Argument, bool ShowPlayer = false, NoticeOptions? Notification = null,
     bool SpeakTrackTitle = false, TelegramGroupTarget? TelegramGroup = null);
 internal sealed record TelegramGroupTarget(long AccountId, long Id, bool IsSupergroup, string Title);

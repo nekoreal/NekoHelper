@@ -46,6 +46,8 @@
           <Button Content="‹" Width="34" Click="PreviousTrack" ToolTip="Предыдущий трек" AutomationProperties.Name="Предыдущий трек" />
           <Button x:Name="PlayButton" Content="Играть" MinWidth="76" Margin="5,0" Click="TogglePlay" />
           <Button Content="›" Width="34" Click="NextTrack" ToolTip="Следующий трек" AutomationProperties.Name="Следующий трек" />
+          <Button x:Name="PlaybackOrderButton" Content="По порядку" MinWidth="105" Margin="5,0,0,0"
+                  Click="TogglePlaybackOrder" ToolTip="Переключить порядок треков в этой категории" />
         </StackPanel>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
           <TextBlock Text="Громкость" Foreground="#BCBEC5" VerticalAlignment="Center" Margin="0,0,5,0" />

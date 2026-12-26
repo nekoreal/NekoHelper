@@ -29,6 +29,9 @@ public partial class MusicWidget : UserControl, IDisposable
     private string libraryFolder = DefaultFolder;
     private Category? category;
     private int index;
+    private int[]? shuffledOrder;
+    private bool mediaOpened;
+    private Dictionary<string, MusicPlaybackPreference> playbackPreferences = new(StringComparer.OrdinalIgnoreCase);
     private bool playing;
     private bool updating;
     private bool resumable;
@@ -36,6 +39,7 @@ public partial class MusicWidget : UserControl, IDisposable
     public static string DefaultFolder => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "Music");
     public event Action<double>? VolumeChanged;
+    internal event Action<Dictionary<string, MusicPlaybackPreference>>? PlaybackPreferencesChanged;
     internal Func<Uri, Task>? OpenSearchSiteAsync { get; set; }
     internal OverlayNotifications? Notifications { get; set; }
     internal CancellationToken DownloadLifetime { get; set; }
@@ -44,7 +48,35 @@ public partial class MusicWidget : UserControl, IDisposable
     internal MusicFolder[] LibraryFolders => CategoryPicker.Items.OfType<Category>()
         .Select(item => new MusicFolder(item.Name, item.Folder)).ToArray();
     internal IEnumerable<LocalMusicTrack> LibraryTracks => CategoryPicker.Items.OfType<Category>()
-        .SelectMany(item => item.Tracks.Select(track => new LocalMusicTrack(track, new(item.Name, item.Folder))));
+        .SelectMany(item => item.Tracks
+            .Where(track => !string.Equals(item.Folder, libraryFolder, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(Path.GetDirectoryName(track), libraryFolder, StringComparison.OrdinalIgnoreCase))
+            .Select(track => new LocalMusicTrack(track, new(item.Name, item.Folder))));
+
+    internal void RestorePlaybackPreferences(Dictionary<string, MusicPlaybackPreference>? preferences)
+    {
+        if (preferences is null)
+            return;
+        foreach (var (folder, preference) in preferences)
+            playbackPreferences[folder] = preference;
+    }
+
+    private MusicPlaybackPreference PlaybackPreference => category is { } selected &&
+        playbackPreferences.TryGetValue(selected.Folder, out var saved) ? saved : new(null, false);
+
+    private void SavePlaybackPreference(MusicPlaybackPreference preference)
+    {
+        if (category is null || preference == PlaybackPreference)
+            return;
+        playbackPreferences[category.Folder] = preference;
+        PlaybackPreferencesChanged?.Invoke(new(playbackPreferences, StringComparer.OrdinalIgnoreCase));
+    }
+
+    private void RememberTrack()
+    {
+        if (mediaOpened && playing && CurrentTrack is { } track)
+            SavePlaybackPreference(PlaybackPreference with { Track = track });
+    }
 
     internal void RefreshLibrary() => LoadFolder(libraryFolder, VolumeSlider.Value);
 
@@ -59,6 +91,7 @@ public partial class MusicWidget : UserControl, IDisposable
             throw new IOException("В этой категории уже есть трек с таким названием.");
         bool current = string.Equals(CurrentTrack, track.Path, StringComparison.OrdinalIgnoreCase);
         bool wasPlaying = playing;
+        string? activeFolder = category?.Folder;
         TimeSpan? resumeAt = current ? player?.Position : null;
         if (current)
             Stop();
@@ -72,9 +105,20 @@ public partial class MusicWidget : UserControl, IDisposable
                 Play(position, wasPlaying);
             throw;
         }
+        foreach (string scope in new[] { libraryFolder, track.Folder.Path }.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!playbackPreferences.TryGetValue(scope, out var saved) ||
+                !string.Equals(saved.Track, track.Path, StringComparison.OrdinalIgnoreCase))
+                continue;
+            bool staysInScope = scope.Equals(libraryFolder, StringComparison.OrdinalIgnoreCase) ||
+                scope.Equals(folder.Path, StringComparison.OrdinalIgnoreCase);
+            playbackPreferences[scope] = saved with { Track = staysInScope ? destination : null };
+            PlaybackPreferencesChanged?.Invoke(new(playbackPreferences, StringComparer.OrdinalIgnoreCase));
+        }
         RefreshLibrary();
+        string nextScope = activeFolder == libraryFolder ? libraryFolder : folder.Path;
         if (current && CategoryPicker.Items.OfType<Category>()
-            .FirstOrDefault(item => item.Tracks.Contains(destination, StringComparer.OrdinalIgnoreCase)) is { } selected)
+            .FirstOrDefault(item => item.Folder == nextScope && item.Tracks.Contains(destination, StringComparer.OrdinalIgnoreCase)) is { } selected)
         {
             updating = true;
             try { CategoryPicker.SelectedItem = selected; }
@@ -125,16 +169,21 @@ public partial class MusicWidget : UserControl, IDisposable
     {
         try
         {
+            path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
             Directory.CreateDirectory(path);
             var categories = new List<Category> { new("Общая", TracksIn(path), path) };
             categories.AddRange(Directory.EnumerateDirectories(path).Order(StringComparer.CurrentCultureIgnoreCase)
                 .Select(folder => new Category(Path.GetFileName(folder), TracksIn(folder), folder)));
+            categories[0] = categories[0] with { Tracks = categories.SelectMany(item => item.Tracks).ToArray() };
 
             string? previousFile = CurrentTrack;
             var previousCategory = categories.FirstOrDefault(item => item.Folder == category?.Folder);
             int previousIndex = previousFile is null || previousCategory is null ? -1 :
                 Array.FindIndex(previousCategory.Tracks, path => path.Equals(previousFile, StringComparison.OrdinalIgnoreCase));
             var selected = previousCategory ?? categories[0];
+            libraryFolder = path;
+            if (category is null || !selected.Tracks.SequenceEqual(category.Tracks, StringComparer.OrdinalIgnoreCase))
+                shuffledOrder = null;
             updating = true;
             try
             {
@@ -153,7 +202,6 @@ public partial class MusicWidget : UserControl, IDisposable
             }
             else
                 SelectCategory(selected, false);
-            libraryFolder = path;
             return null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
@@ -175,6 +223,7 @@ public partial class MusicWidget : UserControl, IDisposable
         MusicAction.Stop => Stop(),
         MusicAction.Next => Move(1),
         MusicAction.Previous => Move(-1),
+        MusicAction.ToggleOrder => ToggleOrder(),
 
         MusicAction.Track => PlayTrackByName(argument),
         MusicAction.Volume => SetVolume(argument),
@@ -185,18 +234,11 @@ public partial class MusicWidget : UserControl, IDisposable
 
     private string? PlayFromLibrary()
     {
-        var track = FindLibraryTrackToPlay();
-        if (track is null)
-            return "В музыкальной библиотеке пока нет доступных треков.";
-        return PlayTrack(track);
-    }
-
-    private LocalMusicTrack? FindLibraryTrackToPlay()
-    {
-        var available = LibraryTracks.Where(track => File.Exists(track.Path)).ToArray();
-        return available.FirstOrDefault(track => track.Path == CurrentTrack) ??
-            available.FirstOrDefault(track => track.Folder.Path == category?.Folder) ??
-            available.FirstOrDefault();
+        if (CurrentTrack is { } track && File.Exists(track))
+            return Play();
+        if (LibraryFolders.FirstOrDefault(folder => folder.Path == libraryFolder) is { } general)
+            return PlayCategory(general);
+        return "В музыкальной библиотеке пока нет доступных треков.";
     }
 
     internal string? PlayCategory(MusicFolder folder)
@@ -206,6 +248,8 @@ public partial class MusicWidget : UserControl, IDisposable
         updating = true;
         try { CategoryPicker.SelectedItem = selected; }
         finally { updating = false; }
+        if (selected == category && player is not null)
+            return Play();
         SelectCategory(selected, false);
         return Play();
     }
@@ -214,10 +258,23 @@ public partial class MusicWidget : UserControl, IDisposable
     {
         CloseTrack();
         category = selected;
-        index = 0;
+        shuffledOrder = null;
+        index = InitialTrackIndex(selected.Tracks, PlaybackPreference.Track);
         UpdateLabels();
         if (start)
             Play();
+    }
+
+    private static int InitialTrackIndex(string[] tracks, string? lastTrack)
+    {
+        if (lastTrack is not null)
+        {
+            int last = Array.FindIndex(tracks, track => track.Equals(lastTrack, StringComparison.OrdinalIgnoreCase));
+            if (last >= 0 && File.Exists(tracks[last]))
+                return last;
+        }
+        int[] available = Enumerable.Range(0, tracks.Length).Where(i => File.Exists(tracks[i])).ToArray();
+        return available.Length > 0 ? available[Random.Shared.Next(available.Length)] : 0;
     }
 
     private string? Play(TimeSpan? resumeAt = null, bool startPlaying = true)
@@ -240,6 +297,8 @@ public partial class MusicWidget : UserControl, IDisposable
                     if (playing)
                         opened.Play();
                 }
+                mediaOpened = true;
+                RememberTrack();
                 RefreshPosition();
             };
             opened.MediaEnded += (_, _) => { if (player == opened) Move(1); };
@@ -256,6 +315,7 @@ public partial class MusicWidget : UserControl, IDisposable
             player.Play();
         playing = startPlaying;
         resumable = true;
+        RememberTrack();
         if (playing)
             timer.Start();
         UpdateLabels();
@@ -284,9 +344,39 @@ public partial class MusicWidget : UserControl, IDisposable
         if (category is not { Tracks.Length: > 0 } selected)
             return "В этой музыкальной категории пока нет треков.";
         CloseTrack();
-        index = (index + step + selected.Tracks.Length) % selected.Tracks.Length;
+        int count = selected.Tracks.Length;
+        if (PlaybackPreference.Shuffle)
+        {
+            shuffledOrder ??= CreateShuffledOrder(count, index);
+            int position = Array.IndexOf(shuffledOrder, index);
+            index = shuffledOrder[(position + step + count) % count];
+        }
+        else
+        {
+            index = (index + step + count) % count;
+        }
         return Play();
     }
+
+    private static int[] CreateShuffledOrder(int count, int current)
+    {
+        int[] order = Enumerable.Range(0, count).ToArray();
+        (order[0], order[current]) = (order[current], order[0]);
+        Random.Shared.Shuffle(order.AsSpan(1));
+        return order;
+    }
+
+    private string? ToggleOrder()
+    {
+        if (category is null)
+            return "Музыкальная библиотека недоступна.";
+        SavePlaybackPreference(PlaybackPreference with { Shuffle = !PlaybackPreference.Shuffle });
+        shuffledOrder = null;
+        UpdateLabels();
+        return null;
+    }
+
+    private void TogglePlaybackOrder(object sender, RoutedEventArgs e) => ToggleOrder();
 
     private void CloseTrack()
     {
@@ -294,7 +384,7 @@ public partial class MusicWidget : UserControl, IDisposable
         MediaPlayer? current = player;
         player = null;
         current?.Close();
-        playing = resumable = false;
+        playing = resumable = mediaOpened = false;
         RefreshPosition();
     }
 
@@ -304,6 +394,7 @@ public partial class MusicWidget : UserControl, IDisposable
         TrackPickerButton.IsEnabled = DeleteTrackButton.IsEnabled = CurrentTrack is not null;
         MoveTrackButton.IsEnabled = CurrentTrack is not null && CategoryPicker.Items.Count > 1;
         PlayButton.Content = playing ? "Пауза" : resumable ? "Продолжить" : "Играть";
+        PlaybackOrderButton.Content = PlaybackPreference.Shuffle ? "Вперемешку" : "По порядку";
     }
 
     private void RefreshPosition()
@@ -381,7 +472,7 @@ public partial class MusicWidget : UserControl, IDisposable
         if (TrackChoices is null)
             return;
         string query = TrackFilter.Text.Trim();
-        var tracks = LibraryTracks.Where(track => track.Folder.Path == category?.Folder &&
+        var tracks = LibraryTracks.Where(track => (category?.Folder == libraryFolder || track.Folder.Path == category?.Folder) &&
             track.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToArray();
         TrackChoices.ItemsSource = tracks;
         TrackChoices.SelectedItem = tracks.FirstOrDefault(track => track.Path == CurrentTrack) ?? tracks.FirstOrDefault();
@@ -418,7 +509,7 @@ public partial class MusicWidget : UserControl, IDisposable
     private void SelectTrack(LocalMusicTrack track)
     {
         TrackPicker.IsOpen = false;
-        if (PlayTrack(track) is { } error)
+        if (PlayTrack(track, keepCurrentCategory: true) is { } error)
             TrackTitle.Text = error;
     }
 
@@ -436,11 +527,12 @@ public partial class MusicWidget : UserControl, IDisposable
         IReadOnlyList<LocalMusicTrack> tracks, string query, IReadOnlyDictionary<string, string>? aliases = null) =>
         MusicTrackMatch.Resolve(tracks, query, category?.Folder, aliases);
 
-    internal string? PlayTrack(LocalMusicTrack track)
+    internal string? PlayTrack(LocalMusicTrack track, bool keepCurrentCategory = false)
     {
         if (!File.Exists(track.Path))
             return "Трек больше недоступен.";
-        var folder = CategoryPicker.Items.OfType<Category>().FirstOrDefault(item => item.Folder == track.Folder.Path);
+        var folder = keepCurrentCategory ? category :
+            CategoryPicker.Items.OfType<Category>().FirstOrDefault(item => item.Folder == track.Folder.Path);
         if (folder is null)
             return "Категория трека больше недоступна.";
         int selected = Array.IndexOf(folder.Tracks, track.Path);
@@ -448,6 +540,7 @@ public partial class MusicWidget : UserControl, IDisposable
             return "Трек больше недоступен.";
         if (folder != category || selected != index)
         {
+            shuffledOrder = null;
             CloseTrack();
             updating = true;
             try { CategoryPicker.SelectedItem = folder; }

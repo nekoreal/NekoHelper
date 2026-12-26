@@ -118,6 +118,13 @@ public partial class MainWindow : Window
             }
         };
         MusicPlayer.OpenSearchSiteAsync = OpenMusicSearchSiteAsync;
+        MusicPlayer.RestorePlaybackPreferences(settings.MusicPlayback);
+        MusicPlayer.PlaybackPreferencesChanged += preferences =>
+        {
+            settings = settings with { MusicPlayback = preferences };
+            musicSaveTimer.Stop();
+            musicSaveTimer.Start();
+        };
         MusicPlayer.VolumeChanged += volume =>
         {
             if (originalModeState is not null || switchingMode)

@@ -77,6 +77,7 @@ public partial class MainWindow
         new(StepKind.StopMusic, "Остановить музыку", "Останавливает воспроизведение музыки."),
         new(StepKind.NextTrack, "Следующий трек", "Включает следующий трек в текущей категории."),
         new(StepKind.PreviousTrack, "Предыдущий трек", "Включает предыдущий трек в текущей категории."),
+        new(StepKind.ToggleMusicOrder, "Переключить порядок музыки", "Переключает текущую категорию между порядком списка и случайным порядком."),
         new(StepKind.MusicLouder, "Музыку громче", "Увеличивает громкость плеера Ники."),
         new(StepKind.MusicQuieter, "Музыку тише", "Уменьшает громкость плеера Ники."),
         new(StepKind.ShowMusic, "Показать плеер", "Открывает музыкальный плеер."),
@@ -90,11 +91,11 @@ public partial class MainWindow
         TelegramCommand, "видео", "найди музыку", "шазам", "шазам с микрофона", "открой плеер", "включи песню", "включи музыку", "продолжи музыку", "пауза музыки", "останови музыку",
         "скрой оверлей", "начни запись", "останови запись", "включи мгновенный повтор", "выключи мгновенный повтор",
         "сохрани повтор", "покажи последний повтор", "отметь момент", "покажи метки записи",
-        "следующий трек", "предыдущий трек", "включи категорию", "громкость музыки", "музыку громче", "музыку тише"
+        "следующий трек", "предыдущий трек", "перемешай музыку", "включи категорию", "громкость музыки", "музыку громче", "музыку тише"
     ];
 
     private static bool HasNoArgument(StepKind kind) => kind is StepKind.PauseMusic or StepKind.StopMusic or StepKind.NextTrack
-        or StepKind.PreviousTrack or StepKind.MusicLouder or StepKind.MusicQuieter or StepKind.ShowMusic or StepKind.CloseTab
+        or StepKind.PreviousTrack or StepKind.ToggleMusicOrder or StepKind.MusicLouder or StepKind.MusicQuieter or StepKind.ShowMusic or StepKind.CloseTab
         or StepKind.OpenInBrowser or StepKind.ShowOverlay or StepKind.HideOverlay or StepKind.StartRecording
         or StepKind.StopRecording or StepKind.ToggleRecording or StepKind.StartReplay or StepKind.StopReplay or StepKind.ToggleReplay or StepKind.ShowLastReplay or StepKind.ShowRecordingMarkers
         or StepKind.CancelShutdown or StepKind.MinimizeAllWindows or StepKind.MinimizeFocusedWindow or StepKind.CloseFocusedWindow
@@ -138,6 +139,7 @@ public partial class MainWindow
             "пауза музыки" => [new(StepKind.PauseMusic, "")],
             "останови музыку" => [new(StepKind.StopMusic, "")],
             "следующий трек" => [new(StepKind.NextTrack, "")],
+            "перемешай музыку" => [new(StepKind.ToggleMusicOrder, "")],
             "предыдущий трек" => [new(StepKind.PreviousTrack, "")],
             "музыку громче" => [new(StepKind.MusicLouder, "")],
             "музыку тише" => [new(StepKind.MusicQuieter, "")],
@@ -876,6 +878,8 @@ public partial class MainWindow
                 return MusicPlayer.Run(MusicAction.Next, "");
             case StepKind.PreviousTrack:
                 return MusicPlayer.Run(MusicAction.Previous, "");
+            case StepKind.ToggleMusicOrder:
+                return MusicPlayer.Run(MusicAction.ToggleOrder, "");
             case StepKind.MusicLouder:
                 return MusicPlayer.Run(MusicAction.Louder, "");
             case StepKind.MusicQuieter:

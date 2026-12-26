@@ -1,6 +1,6 @@
 namespace NekoHelper.App;
 
-internal enum MusicAction { Show, Play, Pause, Stop, Next, Previous, Category, Volume, Louder, Quieter, Track }
+internal enum MusicAction { Show, Play, Pause, Stop, Next, Previous, Category, Volume, Louder, Quieter, Track, ToggleOrder }
 
 internal readonly record struct MusicCommand(MusicAction Action, string Argument = "")
 {
@@ -21,6 +21,7 @@ internal readonly record struct MusicCommand(MusicAction Action, string Argument
             "останови музыку" or "выключи музыку" or "стоп музыка" => new(MusicAction.Stop),
             "следующий трек" or "следующая песня" or "переключи трек" or "включи следующий трек" => new(MusicAction.Next),
             "предыдущий трек" or "предыдущая песня" or "включи предыдущий трек" => new(MusicAction.Previous),
+            "перемешай музыку" or "переключи порядок музыки" => new(MusicAction.ToggleOrder),
             "музыку громче" or "громче музыку" or "сделай музыку громче" => new(MusicAction.Louder),
             "музыку тише" or "тише музыку" or "сделай музыку тише" => new(MusicAction.Quieter),
             "включи общую музыку" => new(MusicAction.Category, "общая"),
