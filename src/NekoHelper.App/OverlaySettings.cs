@@ -36,7 +36,11 @@ internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, doubl
     public static OverlaySettings Load()
     {
         var defaults = new OverlaySettings(new(Key.N, ModifierKeys.Control | ModifierKeys.Alt),
-            new(Key.O, ModifierKeys.Control | ModifierKeys.Alt), 0.96);
+            new(Key.O, ModifierKeys.Control | ModifierKeys.Alt), 0.90,
+            AvatarSize: 100, VoiceEnabled: true, NikaVoiceVolume: 1, MusicVolume: 0.05,
+            WindowWidth: 1066, WindowHeight: 751, RecordingAllApplications: true,
+            SeparateRecordingAudioTracks: false, CaptureRecordingCursor: true,
+            UseDedicatedWake: false, CommandHistoryEnabled: false);
         try
         {
             return JsonSerializer.Deserialize<OverlaySettings>(File.ReadAllText(SettingsFile)) is
