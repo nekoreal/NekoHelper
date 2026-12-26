@@ -45,11 +45,13 @@ internal static class GoogleAnswer
                         const content = box.cloneNode(true);
                         content.querySelectorAll('button,[role="button"],script,style,noscript,template,svg,[hidden],[aria-hidden="true"],sup')
                           .forEach(e => e.remove());
+                        const interfaceLine = /^(?:(?:рейтинг и источники|оценка и источники|источники|ещ[её] варианты|rating and sources|sources|more options)$|(?:ответ в режиме ии|ai mode (?:answer|response))\s*[,.:]|(?:исходный запрос|original (?:query|prompt))\s*:)/i;
+                        const isAnswerLine = s => s && !label.test(s) && !interfaceLine.test(s);
                         const paragraphs = [...content.querySelectorAll('p,li')]
-                          .map(e => e.textContent.trim()).filter(Boolean);
+                          .map(e => e.textContent.trim()).filter(isAnswerLine);
                         content.querySelectorAll('p,li,div,br').forEach(e => e.append('\n'));
                         const lines = content.textContent.split(/\n+/).map(s => s.trim()).filter(s =>
-                          s && !label.test(s) && !/^(Show more|Show less|Показать (?:ещё|еще|больше)|Свернуть)$/i.test(s));
+                          isAnswerLine(s) && !/^(Show more|Show less|Показать (?:ещё|еще|больше)|Свернуть)$/i.test(s));
                         const text = [...new Set(paragraphs.join('\n\n').length >= 45 ? paragraphs : lines)].join('\n\n');
                         if (text.length >= 45 && text.length <= 3500) {
                           const source = [...box.querySelectorAll('a[href]')].map(a => new URL(a.href))
@@ -62,7 +64,7 @@ internal static class GoogleAnswer
                     })()
                     """).WaitAsync(token);
                 if (JsonSerializer.Deserialize<OverviewContent>(json) is { } content &&
-                    CleanOverviewText(content.Text) is { Length: > 0 } answer)
+                    CleanOverviewText(content.Text) is { Length: >= 20 } answer)
                 {
                     using var imagesTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                     imagesTimeout.CancelAfter(TimeSpan.FromSeconds(3));
@@ -82,7 +84,9 @@ internal static class GoogleAnswer
     internal static string CleanOverviewText(string text)
     {
         const string selectionMarker = @"(?i)\[\s*(?:начало\s+выделения|конец\s+выделения|(?:start|end)\s+of\s+(?:selection|highlight)|(?:selection|highlight)\s+(?:start|end))\s*\]";
-        string clean = Regex.Replace(text, selectionMarker, string.Empty);
+        const string interfaceLine = @"(?i)^(?:(?:рейтинг и источники|оценка и источники|источники|ещ[её] варианты|rating and sources|sources|more options)$|(?:ответ в режиме ии|ai mode (?:answer|response))\s*[,.:]|(?:исходный запрос|original (?:query|prompt))\s*:)";
+        string clean = string.Join("\n", Regex.Replace(text, selectionMarker, string.Empty)
+            .Split('\n').Where(line => !Regex.IsMatch(line.Trim(), interfaceLine)));
         clean = Regex.Replace(clean, @"[^\S\r\n]{2,}", " ");
         clean = Regex.Replace(clean, @"(?m)^[^\S\r\n]+|[^\S\r\n]+$", string.Empty);
         return Regex.Replace(clean, @"(?:\r?\n){3,}", "\n\n").Trim();
