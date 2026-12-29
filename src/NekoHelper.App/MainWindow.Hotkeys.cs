@@ -42,14 +42,23 @@ public partial class MainWindow
 
     private void InitializeShortcutCapture()
     {
+        Activated += UpdateShortcutEditing;
+        Deactivated += UpdateShortcutEditing;
         foreach (var field in Enumerable.Range(RequestHotkey, ReplaySaveHotkey)
                      .Select(BuiltInShortcutField).Append(CommandShortcutField))
         {
             field.PreviewKeyDown += ReadShortcutKeyDown;
             field.PreviewKeyUp += ReadShortcutKeyUp;
-            field.PreviewMouseDown += ReadShortcutMouseDown;
+            field.GotKeyboardFocus += UpdateShortcutEditing;
+            field.LostKeyboardFocus += UpdateShortcutEditing;
             field.LostKeyboardFocus += ResetShortcutCapture;
         }
+    }
+
+    private void UpdateShortcutEditing(object? sender, EventArgs e)
+    {
+        if (extendedHotkeys is not null)
+            extendedHotkeys.Editing = EditingShortcut;
     }
 
     private void InitializeHotkeys()
@@ -64,12 +73,20 @@ public partial class MainWindow
 
     private bool RegisterShortcut(int id, Shortcut shortcut)
     {
-        if (source is not { IsDisposed: false } ||
+        if (source is not { IsDisposed: false } || shortcut.Key == Key.None ||
             registeredShortcuts.Values.Any(other => ShortcutsOverlap(other, shortcut)))
             return false;
-        extendedHotkeys ??= new(() => EditingShortcut, pressed => Dispatcher.BeginInvoke(() => DispatchHotkey(pressed)));
-        bool registered = shortcut.Extended ? extendedHotkeys.Register(id, shortcut) :
-            RegisterHotKey(source.Handle, id, (uint)shortcut.Modifiers | 0x4000, (uint)KeyInterop.VirtualKeyFromKey(shortcut.Key));
+        bool registered;
+        if (shortcut.Extended)
+        {
+            extendedHotkeys ??= new(pressed => Dispatcher.BeginInvoke(() => DispatchHotkey(pressed)))
+            {
+                Editing = EditingShortcut
+            };
+            registered = extendedHotkeys.Register(id, shortcut);
+        }
+        else
+            registered = RegisterHotKey(source.Handle, id, (uint)shortcut.Modifiers | 0x4000, (uint)KeyInterop.VirtualKeyFromKey(shortcut.Key));
         if (registered)
             registeredShortcuts.Add(id, shortcut);
         return registered;
@@ -87,7 +104,7 @@ public partial class MainWindow
     }
 
     private static bool ShortcutsOverlap(Shortcut first, Shortcut second) =>
-        first.Modifiers == second.Modifiers && first.MouseButton == second.MouseButton &&
+        first.Modifiers == second.Modifiers &&
         (!first.Keys.Except(second.Keys).Any() || !second.Keys.Except(first.Keys).Any());
 
     private void UpdateShortcutLabels()
@@ -134,35 +151,24 @@ public partial class MainWindow
         if (!capturedKeys.Contains(key))
             return;
         e.Handled = true;
-        FinishShortcutCapture((TextBox)sender, mouseButton: 0);
-    }
-
-    private void ReadShortcutMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        int button = e.ChangedButton switch { MouseButton.XButton1 => 1, MouseButton.XButton2 => 2, _ => 0 };
-        var field = (TextBox)sender;
-        if (button == 0 || !field.IsKeyboardFocused)
-            return;
-        e.Handled = true;
-        capturedModifiers = Keyboard.Modifiers;
-        FinishShortcutCapture(field, button);
+        FinishShortcutCapture((TextBox)sender);
     }
 
     private void ResetShortcutCapture(object sender, KeyboardFocusChangedEventArgs e) => capturedKeys.Clear();
 
-    private void FinishShortcutCapture(TextBox field, int mouseButton)
+    private void FinishShortcutCapture(TextBox field)
     {
         Key[] keys = capturedKeys.OrderBy(key => key).ToArray();
         capturedKeys.Clear();
         var status = field == CommandShortcutField ? AppCommandStatus : SettingsStatus;
-        if (keys.Length > 3 || mouseButton == 0 && keys.Length == 1 && capturedModifiers == ModifierKeys.None &&
+        if (keys.Length > 3 || keys.Length == 1 && capturedModifiers == ModifierKeys.None &&
             keys[0] is not (>= Key.F1 and <= Key.F24))
         {
-            status.Text = "Зажми до трёх клавиш вместе, используй Ctrl, Alt, Shift, Win, F1–F24 или боковую кнопку мыши.";
+            status.Text = "Выбери до трёх клавиш. Для одной клавиши добавь Ctrl, Alt, Shift или Win. F1–F24 можно назначать отдельно.";
             return;
         }
-        var candidate = new Shortcut(keys.ElementAtOrDefault(0), capturedModifiers,
-            keys.ElementAtOrDefault(1), keys.ElementAtOrDefault(2), mouseButton);
+        var candidate = new Shortcut(keys[0], capturedModifiers,
+            keys.ElementAtOrDefault(1), keys.ElementAtOrDefault(2));
         if (field == CommandShortcutField)
         {
             draftCommandShortcut = candidate;

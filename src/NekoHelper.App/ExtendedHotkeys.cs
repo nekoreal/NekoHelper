@@ -1,85 +1,117 @@
 using System.Runtime.InteropServices;
 using System.Windows.Input;
+using System.Windows.Threading;
 
 namespace NekoHelper.App;
 
-internal sealed class ExtendedHotkeys(Func<bool> editing, Action<int> dispatch) : IDisposable
+internal sealed class ExtendedHotkeys : IDisposable
 {
-    private sealed record Binding(int Id, ModifierKeys Modifiers, int[] Keys, int MouseButton);
+    private const int WhKeyboardLl = 13;
+    private sealed record Binding(int Id, ModifierKeys Modifiers, int[] Keys);
 
     private readonly Dictionary<int, Binding> bindings = [];
     private readonly HashSet<int> consumed = [];
-    private Hook? keyboardCallback;
-    private Hook? mouseCallback;
+    private readonly Action<int> dispatch;
+    private readonly Dispatcher pump;
+    private readonly Thread thread;
+    private volatile bool editing;
+    private bool disposed;
+    private readonly Hook keyboardCallback;
     private nint keyboardHook;
-    private nint mouseHook;
+
+    // Only chords with multiple non-modifier keys need a keyboard hook.
+    // Windows waits for that hook, so keep its thread independent of the UI.
+    public ExtendedHotkeys(Action<int> dispatch)
+    {
+        this.dispatch = dispatch;
+        keyboardCallback = OnKeyboard;
+        var ready = new TaskCompletionSource<Dispatcher>(TaskCreationOptions.RunContinuationsAsynchronously);
+        thread = new Thread(() =>
+        {
+            try { ready.SetResult(Dispatcher.CurrentDispatcher); }
+            catch (Exception error)
+            {
+                ready.SetException(error);
+                return;
+            }
+            Dispatcher.Run();
+        }) { IsBackground = true, Name = "Nika hotkeys" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        pump = ready.Task.GetAwaiter().GetResult();
+    }
+
+    public bool Editing { set => editing = value; }
 
     public bool Register(int id, Shortcut shortcut)
     {
         int[] keys = shortcut.Keys.Select(KeyInterop.VirtualKeyFromKey).ToArray();
-        if (keys.Contains(0) || shortcut.MouseButton is < 0 or > 2 || (shortcut.MouseButton == 0 && keys.Length < 2))
+        if (keys.Length < 2 || keys.Contains(0))
             return false;
-        if (shortcut.MouseButton != 0)
-        {
-            mouseCallback ??= OnMouse;
-            if (mouseHook == 0)
-                mouseHook = SetWindowsHookEx(14, mouseCallback, GetModuleHandle(null), 0);
-            if (mouseHook == 0)
-                return false;
-        }
-        else
-        {
-            keyboardCallback ??= OnKeyboard;
-            if (keyboardHook == 0)
-                keyboardHook = SetWindowsHookEx(13, keyboardCallback, GetModuleHandle(null), 0);
-            if (keyboardHook == 0)
-                return false;
-        }
-        bindings.Add(id, new(id, shortcut.Modifiers, keys, shortcut.MouseButton));
+        return pump.Invoke(() => Install(new Binding(id, shortcut.Modifiers, keys)));
+    }
+
+    private bool Install(Binding binding)
+    {
+        if (keyboardHook == 0)
+            keyboardHook = SetWindowsHookEx(WhKeyboardLl, keyboardCallback, GetModuleHandle(null), 0);
+        if (keyboardHook == 0)
+            return false;
+        bindings.Add(binding.Id, binding);
         return true;
     }
 
-    public bool Remove(int id) => bindings.Remove(id);
+    public void Remove(int id) => pump.Invoke(() =>
+    {
+        if (bindings.Remove(id) && bindings.Count == 0)
+            ReleaseHook();
+    });
+
+    private void ReleaseHook()
+    {
+        if (keyboardHook != 0)
+            UnhookWindowsHookEx(keyboardHook);
+        keyboardHook = 0;
+        consumed.Clear();
+    }
 
     private nint OnKeyboard(int code, nint message, nint data)
     {
         if (code == 0 && message is 0x100 or 0x101 or 0x104 or 0x105 &&
             (Marshal.ReadInt32(data, 8) & 0x10) == 0 &&
-            Handle(Marshal.ReadInt32(data), message is 0x100 or 0x104, mouseButton: 0))
+            Handle(Marshal.ReadInt32(data), message is 0x100 or 0x104))
             return 1;
         return CallNextHookEx(0, code, message, data);
     }
 
-    private nint OnMouse(int code, nint message, nint data)
-    {
-        if (code == 0 && message is 0x20B or 0x20C && (Marshal.ReadInt32(data, 12) & 1) == 0)
-        {
-            int button = Marshal.ReadInt32(data, 8) >> 16;
-            if (button is 1 or 2 && Handle(0x04 + button, message == 0x20B, button))
-                return 1;
-        }
-        return CallNextHookEx(0, code, message, data);
-    }
-
-    private bool Handle(int key, bool pressed, int mouseButton)
+    private bool Handle(int key, bool pressed)
     {
         if (!pressed)
             return consumed.Remove(key);
         if (consumed.Contains(key))
             return true;
-        if (editing())
+        if (editing)
             return false;
 
+        ModifierKeys? modifiers = null;
         foreach (var binding in bindings.Values)
         {
-            if (binding.MouseButton != mouseButton || mouseButton == 0 && !binding.Keys.Contains(key) ||
-                binding.Modifiers != CurrentModifiers() || !binding.Keys.All(other => other == key || IsDown(other)))
+            if (!binding.Keys.AsSpan().Contains(key) ||
+                binding.Modifiers != (modifiers ??= CurrentModifiers()) || !OtherKeysDown(binding.Keys, key))
                 continue;
             consumed.Add(key);
             dispatch(binding.Id);
             return true;
         }
         return false;
+    }
+
+    private static bool OtherKeysDown(int[] keys, int pressed)
+    {
+        foreach (int key in keys)
+            if (key != pressed && !IsDown(key))
+                return false;
+        return true;
     }
 
     private static ModifierKeys CurrentModifiers() =>
@@ -90,13 +122,16 @@ internal sealed class ExtendedHotkeys(Func<bool> editing, Action<int> dispatch) 
 
     public void Dispose()
     {
-        if (keyboardHook != 0)
-            UnhookWindowsHookEx(keyboardHook);
-        if (mouseHook != 0)
-            UnhookWindowsHookEx(mouseHook);
-        keyboardHook = mouseHook = 0;
-        bindings.Clear();
-        consumed.Clear();
+        if (disposed)
+            return;
+        disposed = true;
+        pump.Invoke(() =>
+        {
+            bindings.Clear();
+            ReleaseHook();
+            pump.BeginInvokeShutdown(DispatcherPriority.Send);
+        });
+        thread.Join();
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]

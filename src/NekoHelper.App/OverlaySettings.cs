@@ -1,18 +1,23 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Windows.Input;
 
 namespace NekoHelper.App;
 
-internal sealed record Shortcut(Key Key, ModifierKeys Modifiers, Key Second = Key.None, Key Third = Key.None, int MouseButton = 0)
+internal sealed record Shortcut(Key Key, ModifierKeys Modifiers, Key Second = Key.None, Key Third = Key.None)
 {
-    [System.Text.Json.Serialization.JsonIgnore]
-    public bool Extended => MouseButton != 0 || Second != Key.None;
-    [System.Text.Json.Serialization.JsonIgnore]
+    // Read old profiles without turning a mixed binding into a keyboard-only command.
+    [JsonPropertyName("MouseButton"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int LegacyMouseButton { get; init; }
+
+    [JsonIgnore]
+    public bool Extended => Second != Key.None;
+    [JsonIgnore]
     public IEnumerable<Key> Keys => new[] { Key, Second, Third }.Where(key => key != Key.None);
     public string Label => string.Join("+", Keys.Select(key => key.ToString())
         .Prepend(Modifiers == ModifierKeys.None ? "" : new ModifierKeysConverter().ConvertToInvariantString(Modifiers) ?? "")
-        .Append(MouseButton == 0 ? "" : $"Mouse{MouseButton + 3}").Where(part => part.Length > 0));
+        .Where(part => part.Length > 0));
 }
 
 internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, double Opacity, bool ShowAvatar = true,
@@ -35,17 +40,33 @@ internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, doubl
 
     public static OverlaySettings Load()
     {
-        var defaults = new OverlaySettings(new(Key.N, ModifierKeys.Control | ModifierKeys.Alt),
-            new(Key.O, ModifierKeys.Control | ModifierKeys.Alt), 0.90,
+        var defaults = new OverlaySettings(new(Key.X, ModifierKeys.Alt),
+            new(Key.C, ModifierKeys.Alt), 0.90,
             AvatarSize: 100, VoiceEnabled: true, NikaVoiceVolume: 1, MusicVolume: 0.05,
             WindowWidth: 1066, WindowHeight: 751, RecordingAllApplications: true,
             SeparateRecordingAudioTracks: false, CaptureRecordingCursor: true,
             UseDedicatedWake: false, CommandHistoryEnabled: false);
         try
         {
-            return JsonSerializer.Deserialize<OverlaySettings>(File.ReadAllText(SettingsFile)) is
-                { Request: not null, Overlay: not null, Opacity: >= 0.35 and <= 1 } settings
-                ? settings : defaults;
+            var settings = JsonSerializer.Deserialize<OverlaySettings>(File.ReadAllText(SettingsFile));
+            if (settings is not { Opacity: >= 0.35 and <= 1 })
+                return defaults;
+
+            static Shortcut? KeyboardOnly(Shortcut? shortcut) =>
+                shortcut is { LegacyMouseButton: 0, Key: not Key.None } ? shortcut : null;
+
+            return settings with
+            {
+                Request = KeyboardOnly(settings.Request) ?? defaults.Request,
+                Overlay = KeyboardOnly(settings.Overlay) ?? defaults.Overlay,
+                AvatarShortcut = KeyboardOnly(settings.AvatarShortcut),
+                RecordShortcut = KeyboardOnly(settings.RecordShortcut),
+                ReplayToggleShortcut = KeyboardOnly(settings.ReplayToggleShortcut),
+                ReplaySaveShortcut = KeyboardOnly(settings.ReplaySaveShortcut),
+                AppCommands = settings.AppCommands?.Select(command =>
+                    command.Binding is not null && KeyboardOnly(command.Binding) is null
+                        ? command with { Binding = null } : command).ToArray()
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {

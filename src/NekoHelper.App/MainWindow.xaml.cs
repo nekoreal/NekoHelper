@@ -860,7 +860,7 @@ public partial class MainWindow : Window
         {
             string[]? wakePhrases = settings.UseDedicatedWake ? activeWakePhrases : null;
             var whisper = WhisperCommandRecognizer.Find();
-            input = await Task.Run(() => new VoiceInput(model, deviceNumber, wakePhrases, whisper is not null));
+            input = await VoiceInput.CreateAsync(model, deviceNumber, wakePhrases, whisper is not null);
             if (generation != voiceGeneration)
             {
                 input.Dispose();
@@ -896,17 +896,21 @@ public partial class MainWindow : Window
     {
         if (request is null)
             first = CommandText.PreferWakeTranscript(first, alternatives, activeWakePhrases);
-        string primaryText = WithoutVoiceWake(first);
-        var primary = CommandText.Parse(primaryText);
-        if (IsRecognizedMediaOrSequence(primaryText) || IsKnownLaunch(primary))
+        // Only a competing launch can replace the primary transcript here. Avoid
+        // searching all configured scenarios for unrelated speech in the room.
+        if (alternatives.Count == 0 || (alternatives.Count == 1 && alternatives[0] == first))
             return first;
-        bool firstHasWake = TryStripVoiceWake(first, out _);
+        bool firstHasWake = TryStripVoiceWake(first, out string remainder);
+        string primaryText = firstHasWake ? remainder : first;
+        var primary = CommandText.Parse(primaryText);
+        if (primary.Kind is not (CommandKind.Open or CommandKind.StartGame) ||
+            IsKnownLaunch(primary) || IsRecognizedMediaOrSequence(primaryText))
+            return first;
         foreach (string alternative in alternatives)
         {
-            var parsed = CommandText.Parse(WithoutVoiceWake(alternative));
-            if (IsKnownLaunch(parsed) &&
-                (primary.Kind == CommandKind.Open || primary.Kind == CommandKind.StartGame) &&
-                TryStripVoiceWake(alternative, out _) == firstHasWake)
+            if (alternative == first || TryStripVoiceWake(alternative, out string rest) != firstHasWake)
+                continue;
+            if (IsKnownLaunch(CommandText.Parse(firstHasWake ? rest : alternative)))
                 return alternative;
         }
         return first;

@@ -530,7 +530,7 @@
                 <DockPanel>
                   <Button DockPanel.Dock="Right" Content="Снять" Click="ClearCommandShortcut" Margin="8,0,0,0" />
                   <TextBox x:Name="CommandShortcutField" Tag="Hotkey" Text="Без сочетания" IsReadOnly="True" Padding="6"
-                           ToolTip="Нажми сочетание или боковую кнопку мыши, затем сохрани команду." />
+                           ToolTip="Нажми сочетание клавиш, затем сохрани команду." />
                 </DockPanel>
                 <Label Content="Действия по порядку" Foreground="#E1E1E4" />
                 <StackPanel x:Name="CommandSteps" />
@@ -696,7 +696,7 @@
         <Label Content="Сохранить повтор" Target="{Binding ElementName=ReplaySaveShortcutField}" Foreground="#E1E1E4" />
         <TextBox x:Name="ReplaySaveShortcutField" Tag="Hotkey" IsReadOnly="True" Padding="6" />
         <TextBlock x:Name="SettingsStatus" Foreground="#BCBEC5" TextWrapping="Wrap" Margin="0,12,0,0"
-                   Text="Выбери поле и зажми клавиши вместе. Для Mouse4 или Mouse5 сначала зажми дополнительные клавиши, затем нажми боковую кнопку." />
+                   Text="Выбери поле и нажми сочетание клавиш. Можно использовать до трёх клавиш вместе с Ctrl, Alt, Shift или Win." />
         </StackPanel>
       </ScrollViewer>
           </Grid>

@@ -4,8 +4,23 @@ namespace NekoHelper.App;
 
 internal static class AppCommandNames
 {
-    public static string Normalize(string name) => new(name.ToLowerInvariant().Replace('ё', 'е')
-        .Where(char.IsLetterOrDigit).ToArray());
+    public static string Normalize(string name)
+    {
+        string text = name.ToLowerInvariant().Replace('ё', 'е');
+        int length = 0;
+        foreach (char ch in text)
+            if (char.IsLetterOrDigit(ch))
+                length++;
+        if (length == text.Length)
+            return text;
+        return string.Create(length, text, static (target, source) =>
+        {
+            int i = 0;
+            foreach (char ch in source)
+                if (char.IsLetterOrDigit(ch))
+                    target[i++] = ch;
+        });
+    }
 
     public static IReadOnlyList<AppCommand> Match(IEnumerable<AppCommand> commands, string target, bool allowApproximate) =>
         MatchByName(commands, command => command.Name, target, allowApproximate);

@@ -32,6 +32,7 @@ internal readonly record struct CommandText(CommandKind Kind, string Argument)
     private static readonly string[] VpnNames =
         ["vpn", "впн", "в п н", "ви пи эн", "випиэн", "v2raytun", "v2ray tun", "v2ray", "в2рей тун", "ви ту рей", "переезд за границу"];
     private static readonly string[] RadminNames = ["radmin vpn", "radmin", "радмин", "радмин впн"];
+    private static readonly Dictionary<string, CommandText> LaunchAliases = BuildLaunchAliases();
     private static readonly string[] BrowserPhrases =
     [
         "открой в браузере", "откройте в браузере", "открыли в браузере",
@@ -187,20 +188,23 @@ internal readonly record struct CommandText(CommandKind Kind, string Argument)
         return MatchLaunchAlias(CleanTarget(text)) ?? new(CommandKind.Question, text);
     }
 
-    private static CommandText? MatchLaunchAlias(string target)
+    private static Dictionary<string, CommandText> BuildLaunchAliases()
     {
-        string key = AppCommandNames.Normalize(target);
-        bool IsAlias(string[] names) => names.Any(name => AppCommandNames.Normalize(name) == key);
-        if (IsAlias(DeadlockNames))
-            return new(CommandKind.StartGame, "Deadlock");
-        if (IsAlias(CounterStrikeNames))
-            return new(CommandKind.StartGame, "Counter-Strike 2");
-        if (IsAlias(VpnNames))
-            return new(CommandKind.Open, "v2RayTun");
-        if (IsAlias(RadminNames))
-            return new(CommandKind.Open, "Radmin VPN");
-        return null;
+        var aliases = new Dictionary<string, CommandText>(StringComparer.Ordinal);
+        void Add(string[] names, CommandText command)
+        {
+            foreach (string name in names)
+                aliases.TryAdd(AppCommandNames.Normalize(name), command);
+        }
+        Add(DeadlockNames, new(CommandKind.StartGame, "Deadlock"));
+        Add(CounterStrikeNames, new(CommandKind.StartGame, "Counter-Strike 2"));
+        Add(VpnNames, new(CommandKind.Open, "v2RayTun"));
+        Add(RadminNames, new(CommandKind.Open, "Radmin VPN"));
+        return aliases;
     }
+
+    private static CommandText? MatchLaunchAlias(string target) =>
+        LaunchAliases.TryGetValue(AppCommandNames.Normalize(target), out var command) ? command : null;
 
     public static string GetCloseProcessName(string name)
     {
@@ -260,20 +264,35 @@ internal readonly record struct CommandText(CommandKind Kind, string Argument)
 
     private static readonly Regex Words = new(@"[\p{L}\p{M}\p{Nd}]+");
 
-    internal static string PhraseKey(string text) => string.Join(' ', Words.Matches(text.ToLowerInvariant().Replace('ё', 'е'))
-        .Select(word => word.Value));
+    internal static string PhraseKey(string text)
+    {
+        string normalized = text.ToLowerInvariant().Replace('ё', 'е');
+        // One space between consecutive matches always fits in the original span.
+        Span<char> key = normalized.Length <= 256 ? stackalloc char[normalized.Length] : new char[normalized.Length];
+        int length = 0;
+        foreach (var word in Words.EnumerateMatches(normalized))
+        {
+            if (word.Length == normalized.Length)
+                return normalized;
+            if (length > 0)
+                key[length++] = ' ';
+            normalized.AsSpan(word.Index, word.Length).CopyTo(key[length..]);
+            length += word.Length;
+        }
+        return new string(key[..length]);
+    }
 
     internal static bool TryPhrase(string text, string phrase, out string rest)
     {
         rest = "";
-        Match actual = Words.Match(text);
+        var actual = Words.EnumerateMatches(text);
         int end = 0;
-        foreach (Match expected in Words.Matches(phrase))
+        foreach (var expected in Words.EnumerateMatches(phrase))
         {
-            if (!actual.Success || !actual.Value.Equals(expected.Value, StringComparison.OrdinalIgnoreCase))
+            if (!actual.MoveNext() || !text.AsSpan(actual.Current.Index, actual.Current.Length)
+                .Equals(phrase.AsSpan(expected.Index, expected.Length), StringComparison.OrdinalIgnoreCase))
                 return false;
-            end = actual.Index + actual.Length;
-            actual = actual.NextMatch();
+            end = actual.Current.Index + actual.Current.Length;
         }
         if (end == 0)
             return false;
@@ -285,7 +304,7 @@ internal readonly record struct CommandText(CommandKind Kind, string Argument)
         rest = text[end..].Trim();
         while (rest.Length > 1 && (char.IsPunctuation(rest[0]) || char.IsSymbol(rest[0])) && char.IsWhiteSpace(rest[1]))
             rest = rest[1..].TrimStart();
-        if (!actual.Success && rest.All(ch => char.IsPunctuation(ch) || char.IsSymbol(ch) || char.IsWhiteSpace(ch)))
+        if (!actual.MoveNext() && rest.All(ch => char.IsPunctuation(ch) || char.IsSymbol(ch) || char.IsWhiteSpace(ch)))
             rest = "";
         return true;
     }

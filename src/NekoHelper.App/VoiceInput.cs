@@ -82,9 +82,26 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         return paths.FirstOrDefault(path => path is not null && File.Exists(Path.Combine(path, "am", "final.mdl")));
     }
 
+    // Both loading the acoustic model and constructing the decoder can take a while.
+    // Do both on the same worker, before the UI subscribes and starts the microphone.
+    public static Task<VoiceInput> CreateAsync(string modelPath, int deviceNumber, string[]? wakePhrases, bool captureCommandAudio) =>
+        Task.Run(() =>
+        {
+            var input = new VoiceInput(modelPath, deviceNumber, wakePhrases, captureCommandAudio);
+            try
+            {
+                input.InitializeRecognizer();
+                return input;
+            }
+            catch
+            {
+                input.Dispose();
+                throw;
+            }
+        });
+
     public void Start()
     {
-        InitializeRecognizer();
         microphone.DataAvailable += Receive;
         microphone.RecordingStopped += (_, e) => { if (e.Exception is { } error) Failed?.Invoke(error); };
         microphone.StartRecording();
