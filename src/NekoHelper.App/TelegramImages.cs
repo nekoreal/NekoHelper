@@ -7,6 +7,15 @@ namespace NekoHelper.App;
 
 internal static class TelegramImages
 {
+    public static byte[] EncodePng(BitmapSource image)
+    {
+        using var data = new MemoryStream();
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(image));
+        encoder.Save(data);
+        return data.ToArray();
+    }
+
     public static BitmapSource? ReadPng(IDataObject? data)
     {
         if (data is null)

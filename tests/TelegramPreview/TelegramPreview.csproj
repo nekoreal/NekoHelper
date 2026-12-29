@@ -5,7 +5,9 @@
     <UseWPF>true</UseWPF>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="WTelegramClient" Version="4.4.13" />
     <Compile Include="../../src/NekoHelper.App/AnswerWindow.cs" Link="AnswerWindow.cs" />
+    <Compile Include="../../src/NekoHelper.App/TelegramDelivery.cs" Link="TelegramDelivery.cs" />
     <Compile Include="../../src/NekoHelper.App/TelegramImages.cs" Link="TelegramImages.cs" />
   </ItemGroup>
 </Project>

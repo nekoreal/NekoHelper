@@ -51,5 +51,61 @@ internal static class Program
         if (result[3] != 0 || result[7] != 124)
             throw new InvalidOperationException("The original PNG lost its transparency.");
         Console.WriteLine("Telegram preview rendering and PNG transparency passed.");
+        Task.Run(CheckDeliveryAsync).GetAwaiter().GetResult();
+    }
+
+    private static async Task CheckDeliveryAsync()
+    {
+        int uploads = 0, reconnects = 0, messages = 0;
+        var delivery = new TelegramDelivery(CancellationToken.None);
+        Task<string?> Reconnect() { reconnects++; return Task.FromResult<string?>(null); }
+        Task<TL.InputFileBase> Upload()
+        {
+            if (++uploads == 1)
+                throw new TimeoutException();
+            return Task.FromResult<TL.InputFileBase>(new TL.InputFile());
+        }
+        Task<TL.Message> Send(TL.InputFileBase file)
+        {
+            messages++;
+            return Task.FromResult(new TL.Message { id = 1 });
+        }
+        if (await delivery.SendAttachmentAsync(Upload, Reconnect, Send) != null ||
+            (uploads, reconnects, messages) != (2, 1, 1))
+            throw new InvalidOperationException("An interrupted upload must recover before sending once.");
+
+        try
+        {
+            await delivery.SendAttachmentAsync(Upload, Reconnect, _ =>
+            {
+                messages++;
+                throw new TimeoutException("private data");
+            });
+            throw new InvalidOperationException("Expected an unconfirmed delivery.");
+        }
+        catch (TimeoutException ex)
+        {
+            string error = delivery.DescribeFailure(ex);
+            if ((uploads, reconnects, messages) != (3, 1, 2) ||
+                !error.Contains(TelegramDelivery.Unconfirmed) || !error.Contains("1") || error.Contains(ex.Message))
+                throw new InvalidOperationException("An unconfirmed message must never be resubmitted.");
+        }
+
+        delivery = new TelegramDelivery(CancellationToken.None);
+        if (await delivery.SendAsync(() => Task.FromResult<TL.Message>(null!)) != TelegramDelivery.Unconfirmed)
+            throw new InvalidOperationException("An empty response cannot confirm delivery.");
+        try
+        {
+            await delivery.SendAttachmentAsync(() => { uploads++; throw new TimeoutException(); }, Reconnect, Send);
+            throw new InvalidOperationException("Expected two failed uploads.");
+        }
+        catch (TimeoutException ex)
+        {
+            if ((uploads, reconnects, messages) != (5, 2, 2) || delivery.DescribeFailure(ex).Contains(TelegramDelivery.Unconfirmed))
+                throw new InvalidOperationException("The second upload failure must stop before sending.");
+        }
+        if (TelegramDelivery.IsConnectionFailure(new FileNotFoundException()))
+            throw new InvalidOperationException("A missing file must not cause a network retry.");
+        Console.WriteLine("Telegram upload recovery, partial sends and duplicate prevention passed.");
     }
 }

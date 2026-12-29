@@ -339,12 +339,12 @@ public partial class MainWindow
         return match.Success && message.Length is > 0 and <= 4096;
     }
 
-    private Task<string?> EnsureTelegramConnectedAsync()
+    private Task<string?> EnsureTelegramConnectedAsync(bool reconnect = false)
     {
-        if (telegramAuthenticated)
-            return Task.FromResult<string?>(null);
         if (telegramResume is { IsCompleted: false })
             return telegramResume;
+        if (!reconnect && telegramAuthenticated && telegram is { Disconnected: false })
+            return Task.FromResult<string?>(null);
         if (telegramLoginStep is not null || !File.Exists(TelegramSessionPath) || !File.Exists(TelegramProfilePath))
             return Task.FromResult<string?>("Сначала подключи аккаунт в настройках Telegram.");
         return telegramResume = ResumeTelegramSessionAsync();
@@ -356,6 +356,12 @@ public partial class MainWindow
         TelegramStatus.Text = "Восстанавливаю подключение к Telegram…";
         try
         {
+            if (telegram is { } previous)
+            {
+                telegram = null;
+                telegramAuthenticated = false;
+                await previous.DisposeAsync();
+            }
             var profile = await Task.Run(ReadTelegramProfile);
             if (scenarioLifetime.IsCancellationRequested)
                 return "Выполнение отменено.";
@@ -633,7 +639,7 @@ public partial class MainWindow
             return "Telegram уже выполняет другое действие.";
 
         SetTelegramBusy(true);
-        bool sending = false;
+        var delivery = new TelegramDelivery(scenarioLifetime.Token);
         try
         {
             if (selection is { Files.Length: > 0 })
@@ -685,28 +691,40 @@ public partial class MainWindow
                     return "Отправка отменена.";
             }
 
+            long account = telegram!.UserId;
+            async Task<string?> ReconnectAsync()
+            {
+                card?.SetStatus("Telegram · Связь прервалась. Повторяю загрузку…");
+                if (await EnsureTelegramConnectedAsync(reconnect: true) is { } problem)
+                    return problem;
+                return telegram!.UserId == account ? null : "Аккаунт Telegram изменился. Отправка отменена.";
+            }
+
             card?.SetStatus($"Telegram · Отправляю в {destination}…");
-            sending = true;
             if (image is not null)
             {
-                using var data = new MemoryStream();
-                var encoder = new PngBitmapEncoder();
-                encoder.Frames.Add(BitmapFrame.Create(image));
-                encoder.Save(data);
-                data.Position = 0;
-                var upload = await telegram!.UploadFileAsync(data, "clipboard.png");
-                await telegram.SendMediaAsync(peer, "", upload, "photo");
+                delivery.BeginEncoding();
+                if (!image.IsFrozen && image.CanFreeze)
+                    image.Freeze();
+                byte[] png = image.IsFrozen ? await Task.Run(() => TelegramImages.EncodePng(image)) : TelegramImages.EncodePng(image);
+                var error = await delivery.SendAttachmentAsync(
+                    () => telegram!.UploadFileAsync(new MemoryStream(png, writable: false), "clipboard.png"),
+                    ReconnectAsync, upload => telegram!.SendMediaAsync(peer, "", upload, "photo"));
+                if (error is not null)
+                    return error;
             }
             else if (files is { Length: > 0 })
             {
                 foreach (string path in files)
                 {
-                    var upload = await telegram!.UploadFileAsync(path);
-                    await telegram.SendMediaAsync(peer, "", upload, "application/octet-stream");
+                    var error = await delivery.SendAttachmentAsync(() => telegram!.UploadFileAsync(path),
+                        ReconnectAsync, upload => telegram!.SendMediaAsync(peer, "", upload, "application/octet-stream"));
+                    if (error is not null)
+                        return error;
                 }
             }
-            else
-                await telegram!.SendMessageAsync(peer, message);
+            else if (await delivery.SendAsync(() => telegram!.SendMessageAsync(peer, message)) is { } textError)
+                return textError;
             card?.SetStatus($"Telegram · Отправлено в {destination}");
             return null;
         }
@@ -714,12 +732,13 @@ public partial class MainWindow
         {
             if (error.Code == 401)
                 ResetTelegramLogin();
-            return TelegramError(error);
+            return delivery.WithCount(TelegramError(error));
         }
-        catch (Exception)
+        catch (Exception error)
         {
-            return sending ? "Telegram не подтвердил доставку. Проверь чат перед повторной отправкой."
-                : "Не удалось подключиться к Telegram. Проверь сеть и настройки аккаунта.";
+            if (!scenarioLifetime.IsCancellationRequested && TelegramDelivery.IsConnectionFailure(error))
+                telegramAuthenticated = false;
+            return delivery.DescribeFailure(error);
         }
         finally { SetTelegramBusy(false); }
     }
@@ -771,6 +790,10 @@ public partial class MainWindow
         "PASSWORD_HASH_INVALID" => "Telegram отклонил пароль (PASSWORD_HASH_INVALID). Попытки в этом сеансе закончились. Для нового входа нажми «Подключить».",
         "SRP_ID_INVALID" or "SRP_PASSWORD_CHANGED" => "Проверка пароля устарела. Начни вход заново кнопкой «Подключить».",
         "USERNAME_INVALID" or "USERNAME_NOT_OCCUPIED" => "Telegram не нашёл этот @username.",
+        "PHOTO_INVALID_DIMENSIONS" or "PHOTO_EXT_INVALID" or "IMAGE_PROCESS_FAILED" =>
+            "Telegram не смог обработать фото. Попробуй скопировать его как файл.",
+        "CHAT_SEND_PHOTOS_FORBIDDEN" or "CHAT_SEND_MEDIA_FORBIDDEN" or "CHAT_SEND_DOCS_FORBIDDEN" =>
+            "В этом чате Telegram запрещены такие вложения.",
         "CHAT_WRITE_FORBIDDEN" or "CHAT_SEND_PLAIN_FORBIDDEN" or "USER_BANNED_IN_CHANNEL" => "Telegram не разрешает отправлять сообщения в эту группу.",
         _ when error.Code == 401 => "Сессия Telegram недействительна. Подключи аккаунт заново.",
         _ when error.Code == 420 => "Telegram ограничил частоту запросов. Попробуй позже.",
