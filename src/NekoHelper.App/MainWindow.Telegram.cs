@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using TL;
 using WTelegram;
 
@@ -24,19 +25,101 @@ public partial class MainWindow
     private string? telegramLoginStep;
     private bool telegramAuthenticated;
     private bool telegramBusy;
+    private bool telegramConfirmWhitespace;
+    private string? telegramPasswordHint;
 
     private void OpenTelegramCredentials(object sender, RoutedEventArgs e) =>
         Process.Start(new ProcessStartInfo("https://my.telegram.org/apps") { UseShellExecute = true });
+
+    private void TelegramPanelVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (!(bool)e.NewValue)
+        {
+            TelegramLoginValue.Clear();
+            return;
+        }
+        try { ShowTelegramProfile(ReadTelegramProfile()); }
+        catch (Exception error) when (error is IOException or CryptographicException or JsonException or UnauthorizedAccessException)
+        {
+            TelegramCredentials.Visibility = Visibility.Collapsed;
+            TelegramStatus.Text = "Не удалось прочитать сохранённый профиль Telegram. Проверь доступ к нему.";
+        }
+    }
+
+    private void ShowTelegramProfile(TelegramProfile? profile)
+    {
+        TelegramCredentials.Visibility = profile is null ? Visibility.Visible : Visibility.Collapsed;
+        TelegramSavedAccount.Visibility = profile is null ? Visibility.Collapsed : Visibility.Visible;
+        TelegramSavedAccount.Text = profile?.Phone is { Length: >= 7 } phone
+            ? $"Сохранён номер •••• {phone[^4..]}. Для смены аккаунта нажми «Сбросить подключение»."
+            : "";
+        if (profile is null)
+            return;
+        TelegramApiHash.Clear();
+        TelegramPhone.Clear();
+        TelegramApiId.Clear();
+    }
+
+    private void TelegramPreviewVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e) =>
+        ((TextBlock)sender).Text = (bool)e.NewValue && telegramLoginStep == "password"
+            ? TelegramLoginValue.Password : "";
+
+    private void TelegramAnswerChanged(object sender, RoutedEventArgs e)
+    {
+        telegramConfirmWhitespace = false;
+        if (TelegramPreview?.IsVisible == true)
+            TelegramPreview.Text = TelegramLoginValue.Password;
+    }
+
+    private void TelegramLoginFocusChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        InputLanguageManager.Current.InputLanguageChanged -= TelegramLanguageChanged;
+        if ((bool)e.NewValue && telegramLoginStep == "password")
+        {
+            InputLanguageManager.Current.InputLanguageChanged += TelegramLanguageChanged;
+            UpdateTelegramKeyboard();
+        }
+        else
+            TelegramKeyboard.Visibility = Visibility.Collapsed;
+    }
+
+    private void TelegramLanguageChanged(object sender, InputLanguageEventArgs e) => UpdateTelegramKeyboard();
+
+    private void TelegramLoginKeyUp(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.CapsLock && telegramLoginStep == "password")
+            UpdateTelegramKeyboard();
+    }
+
+    private void UpdateTelegramKeyboard()
+    {
+        string layout = InputLanguageManager.Current.CurrentInputLanguage.Name;
+        TelegramKeyboard.Text = $"Раскладка {layout}" + (Keyboard.IsKeyToggled(Key.CapsLock) ? " · Caps Lock включён" : "");
+        TelegramKeyboard.Visibility = Visibility.Visible;
+    }
+
+    private void SubmitTelegramLoginValue(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+            return;
+        e.Handled = true;
+        if (!e.IsRepeat)
+            ConnectTelegram(sender, e);
+    }
 
     private async void ConnectTelegram(object sender, RoutedEventArgs e)
     {
         if (telegramBusy)
             return;
-        SetTelegramBusy(true);
         try
         {
-            string? answer = null;
-            if (telegram is null)
+            if (telegramAuthenticated)
+            {
+                TelegramStatus.Text = "Аккаунт подключён.";
+                return;
+            }
+            string answer;
+            if (telegramLoginStep is null)
             {
                 var profile = ReadTelegramProfile();
                 if (profile is null)
@@ -53,35 +136,75 @@ public partial class MainWindow
                         Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
                     Directory.CreateDirectory(TelegramFolder);
                     WriteTelegramProfile(profile);
-                    TelegramApiHash.Clear();
-                    TelegramPhone.Clear();
-                    TelegramApiId.Clear();
                 }
-                telegram = CreateTelegramClient(profile);
+                ShowTelegramProfile(profile);
+                telegram ??= CreateTelegramClient(profile);
                 answer = profile.Phone;
             }
-            else if (telegramLoginStep is not null)
+            else
             {
                 answer = TelegramLoginValue.Password;
-                TelegramLoginValue.Clear();
-                if (string.IsNullOrWhiteSpace(answer))
+                if (answer.Length == 0)
+                {
+                    TelegramStatus.Text = "Введи значение в поле входа и нажми «Продолжить».";
                     return;
+                }
+                if (telegramLoginStep == "password" && !telegramConfirmWhitespace &&
+                    (IsInvisibleEdge(answer[0]) || IsInvisibleEdge(answer[^1])))
+                {
+                    telegramConfirmWhitespace = true;
+                    TelegramStatus.Text = "На краю пароля есть пробел или невидимый символ. Удали его или нажми «Продолжить» ещё раз, чтобы отправить как есть.";
+                    return;
+                }
+                TelegramLoginValue.Clear();
             }
-            else if (!telegramAuthenticated)
-                answer = ReadTelegramProfile()?.Phone;
 
-            if (!telegramAuthenticated)
-                ApplyTelegramLoginStep(await telegram.Login(answer));
-            else
-                TelegramStatus.Text = "Аккаунт подключён.";
+            SetTelegramBusy(true);
+            TelegramStatus.Text = "Проверяю данные входа в Telegram…";
+            await AdvanceTelegramLoginAsync(answer);
         }
         catch (Exception error) when (error is TL.RpcException or WTelegram.WTException or IOException or
-                                      CryptographicException or JsonException or System.Net.Sockets.SocketException or TimeoutException)
+                                      CryptographicException or JsonException or System.Net.Sockets.SocketException or
+                                      TimeoutException or OperationCanceledException or UnauthorizedAccessException)
         {
             TelegramStatus.Text = error is TL.RpcException rpc ? TelegramError(rpc) :
-                "Не удалось подключить Telegram. Проверь сеть или сбрось подключение и попробуй снова.";
+                "Не удалось подключить Telegram. Проверь соединение и нажми «Подключить».";
         }
-        finally { SetTelegramBusy(false); }
+        finally
+        {
+            SetTelegramBusy(false);
+            if (TelegramLoginPanel.IsVisible)
+                TelegramLoginValue.Focus();
+        }
+    }
+
+    private static bool IsInvisibleEdge(char c) => char.IsWhiteSpace(c) ||
+        char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format;
+
+    private async Task AdvanceTelegramLoginAsync(string answer)
+    {
+        string? next;
+        try { next = await telegram!.Login(answer); }
+        catch
+        {
+            // WTelegram keeps the faulted login task. Only a fresh client can start another attempt.
+            ResetTelegramLogin();
+            throw;
+        }
+        ApplyTelegramLoginStep(next);
+    }
+
+    private void ResetTelegramLogin()
+    {
+        telegram?.Dispose();
+        telegram = null;
+        telegramAuthenticated = false;
+        telegramLoginStep = null;
+        telegramPasswordHint = null;
+        TelegramLoginValue.Clear();
+        TelegramLoginPanel.Visibility = TelegramLoginLabel.Visibility = Visibility.Collapsed;
+        TelegramLoginLabel.Text = "";
+        TelegramConnectButton.Content = "Подключить";
     }
 
     private async void DisconnectTelegram(object sender, RoutedEventArgs e)
@@ -95,7 +218,8 @@ public partial class MainWindow
             if (profile is not null)
             {
                 telegram ??= CreateTelegramClient(profile);
-                if (telegramAuthenticated || (telegramLoginStep is null && await telegram.Login(profile.Phone) is null))
+                if (telegramAuthenticated || (telegramLoginStep is null && telegram.UserId != 0 &&
+                                               await telegram.Login(profile.Phone) is null))
                     await telegram.Auth_LogOut();
             }
             TelegramStatus.Text = "Telegram отключён.";
@@ -106,23 +230,17 @@ public partial class MainWindow
         }
         finally
         {
-            telegram?.Dispose();
-            telegram = null;
+            ResetTelegramLogin();
             try
             {
                 File.Delete(TelegramSessionPath);
                 File.Delete(TelegramProfilePath);
+                ShowTelegramProfile(null);
             }
-            catch (IOException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 TelegramStatus.Text = "Не удалось удалить файлы подключения Telegram.";
             }
-            telegramLoginStep = null;
-            telegramAuthenticated = false;
-            TelegramLoginLabel.Visibility = Visibility.Collapsed;
-            TelegramLoginValue.Visibility = Visibility.Collapsed;
-            TelegramLoginValue.Clear();
-            TelegramConnectButton.Content = "Подключить";
             SetTelegramBusy(false);
         }
     }
@@ -140,10 +258,10 @@ public partial class MainWindow
         File.Move(temporaryPath, TelegramProfilePath, overwrite: true);
     }
 
-    private static Client CreateTelegramClient(TelegramProfile profile)
+    private Client CreateTelegramClient(TelegramProfile profile)
     {
         Helpers.Log = (_, _) => { };
-        return new Client(key => key switch
+        var client = new Client(key => key switch
         {
             "api_id" => profile.ApiId,
             "api_hash" => profile.ApiHash,
@@ -151,36 +269,53 @@ public partial class MainWindow
             "session_key" => profile.SessionKey,
             _ => null!
         });
+        client.OnOther += update =>
+        {
+            if (update is Account_Password password)
+                telegramPasswordHint = password.hint;
+            return Task.CompletedTask;
+        };
+        return client;
     }
 
     private void SetTelegramBusy(bool busy)
     {
         telegramBusy = busy;
+        TelegramLoginPanel.IsEnabled = !busy;
         TelegramConnectButton.IsEnabled = !busy;
         TelegramDisconnectButton.IsEnabled = !busy;
     }
 
     private void ApplyTelegramLoginStep(string? step)
     {
+        string? previous = telegramLoginStep;
         telegramLoginStep = step;
         telegramAuthenticated = step is null;
         string? prompt = step switch
         {
             "verification_code" => "Код входа из Telegram",
-            "password" => "Пароль двухэтапной аутентификации",
+            "password" => "Облачный пароль Telegram (двухэтапная защита)",
             "email" => "Адрес e-mail для входа",
             "email_verification_code" => "Код из письма Telegram",
             _ => null
         };
-        TelegramLoginLabel.Text = prompt;
+        if (step != "password")
+            telegramPasswordHint = null;
+        TelegramLoginLabel.Text = string.IsNullOrWhiteSpace(telegramPasswordHint) ? prompt :
+            $"{prompt}\nПодсказка Telegram · {telegramPasswordHint}";
         TelegramLoginLabel.Visibility = prompt is null ? Visibility.Collapsed : Visibility.Visible;
-        TelegramLoginValue.Visibility = TelegramLoginLabel.Visibility;
+        TelegramLoginPanel.Visibility = TelegramLoginLabel.Visibility;
+        TelegramReveal.Visibility = step == "password" ? Visibility.Visible : Visibility.Collapsed;
         TelegramConnectButton.Content = prompt is null ? "Подключить" : "Продолжить";
-        TelegramStatus.Text = telegramAuthenticated ? "Аккаунт подключён." : prompt is null
-            ? "Для этого аккаунта Telegram запросил неподдерживаемый шаг входа. Используй существующий аккаунт."
-            : "Заполни поле и нажми «Продолжить».";
-        if (prompt is not null)
-            TelegramLoginValue.Focus();
+        TelegramStatus.Text = step switch
+        {
+            null => "Аккаунт подключён.",
+            "password" when previous == step => "Telegram отклонил пароль (PASSWORD_HASH_INVALID). Проверь номер, раскладку и введённые символы, удерживая «Показать».",
+            "password" => "Код принят. Введи облачный пароль. Чтобы проверить ввод, удерживай «Показать».",
+            "verification_code" when previous == step => "Telegram не принял код. Проверь последний код входа.",
+            _ when prompt is null => "Telegram запросил неподдерживаемый шаг входа. Используй существующий аккаунт.",
+            _ => "Заполни поле и нажми «Продолжить»."
+        };
     }
 
     private static bool TryTelegramCommand(string input, out string argument)
@@ -208,7 +343,9 @@ public partial class MainWindow
         if (profile is null || telegramLoginStep is not null || !File.Exists(TelegramSessionPath))
             return "Сначала подключи аккаунт в настройках Telegram.";
         telegram ??= CreateTelegramClient(profile);
-        telegramAuthenticated = await telegram.Login(profile.Phone) is null;
+        if (telegram.UserId == 0)
+            return "Заверши вход в настройках Telegram.";
+        await AdvanceTelegramLoginAsync(profile.Phone);
         return telegramAuthenticated ? null : "Сессия истекла. Заверши вход в настройках Telegram.";
     }
 
@@ -298,7 +435,7 @@ public partial class MainWindow
         catch (TL.RpcException error)
         {
             if (error.Code == 401)
-                telegramAuthenticated = false;
+                ResetTelegramLogin();
             status(TelegramError(error));
             return null;
         }
@@ -464,7 +601,7 @@ public partial class MainWindow
         catch (TL.RpcException error)
         {
             if (error.Code == 401)
-                telegramAuthenticated = false;
+                ResetTelegramLogin();
             return TelegramError(error);
         }
         catch (Exception)
@@ -526,9 +663,10 @@ public partial class MainWindow
     {
         "API_ID_INVALID" => "Telegram не принял API ID или API hash. Сбрось подключение и проверь данные.",
         "PHONE_NUMBER_INVALID" => "Telegram не принял номер. Сбрось подключение и проверь номер.",
-        "PHONE_CODE_INVALID" or "EMAIL_VERIFY_EXPIRED" or "CODE_INVALID" => "Telegram не принял код. Проверь его и попробуй снова.",
-        "PHONE_CODE_EXPIRED" => "Код входа истёк. Сбрось подключение и запроси новый.",
-        "PASSWORD_HASH_INVALID" => "Пароль двухэтапной аутентификации неверный.",
+        "PHONE_CODE_INVALID" or "CODE_INVALID" => "Telegram не принял код. Начни новый вход кнопкой «Подключить».",
+        "PHONE_CODE_EXPIRED" or "EMAIL_VERIFY_EXPIRED" => "Код входа истёк. Нажми «Подключить», чтобы запросить новый.",
+        "PASSWORD_HASH_INVALID" => "Telegram отклонил пароль (PASSWORD_HASH_INVALID). Попытки в этом сеансе закончились. Для нового входа нажми «Подключить».",
+        "SRP_ID_INVALID" or "SRP_PASSWORD_CHANGED" => "Проверка пароля устарела. Начни вход заново кнопкой «Подключить».",
         "USERNAME_INVALID" or "USERNAME_NOT_OCCUPIED" => "Telegram не нашёл этот @username.",
         "CHAT_WRITE_FORBIDDEN" or "CHAT_SEND_PLAIN_FORBIDDEN" or "USER_BANNED_IN_CHANNEL" => "Telegram не разрешает отправлять сообщения в эту группу.",
         _ when error.Code == 401 => "Сессия Telegram недействительна. Подключи аккаунт заново.",

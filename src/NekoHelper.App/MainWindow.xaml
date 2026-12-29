@@ -195,18 +195,44 @@
                   </Style.Triggers>
                 </Style>
               </ScrollViewer.Style>
-              <StackPanel Margin="0,0,12,0">
+              <StackPanel Margin="0,0,12,0" IsVisibleChanged="TelegramPanelVisibilityChanged">
                 <TextBlock Text="Telegram" FontSize="20" Margin="0,0,0,12" />
                 <TextBlock Text="Подключи личный аккаунт, чтобы Ника могла отправлять сообщения от твоего имени после подтверждения." TextWrapping="Wrap" />
-                <Button Content="Получить API ID и API hash ↗" Click="OpenTelegramCredentials" HorizontalAlignment="Left" Margin="0,10,0,12" />
-                <TextBlock Text="API ID" />
-                <TextBox x:Name="TelegramApiId" Margin="0,4,0,10" />
-                <TextBlock Text="API hash" />
-                <PasswordBox x:Name="TelegramApiHash" Margin="0,4,0,10" Background="#272930" Foreground="#E1E1E4" BorderBrush="#494D57" Padding="8" />
-                <TextBlock Text="Номер телефона в международном формате" />
-                <TextBox x:Name="TelegramPhone" Margin="0,4,0,10" />
-                <TextBlock x:Name="TelegramLoginLabel" Visibility="Collapsed" />
-                <PasswordBox x:Name="TelegramLoginValue" Visibility="Collapsed" Margin="0,4,0,10" Background="#272930" Foreground="#E1E1E4" BorderBrush="#494D57" Padding="8" />
+                <StackPanel x:Name="TelegramCredentials">
+                  <Button Content="Получить API ID и API hash ↗" Click="OpenTelegramCredentials" HorizontalAlignment="Left" Margin="0,10,0,12" />
+                  <TextBlock Text="API ID" />
+                  <TextBox x:Name="TelegramApiId" Margin="0,4,0,10" />
+                  <TextBlock Text="API hash" />
+                  <PasswordBox x:Name="TelegramApiHash" Margin="0,4,0,10" Background="#272930" Foreground="#E1E1E4" BorderBrush="#494D57" Padding="8" />
+                  <TextBlock Text="Номер телефона в международном формате" />
+                  <TextBox x:Name="TelegramPhone" Margin="0,4,0,10" />
+                </StackPanel>
+                <TextBlock x:Name="TelegramSavedAccount" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,12,0,12" />
+                <TextBlock x:Name="TelegramLoginLabel" TextWrapping="Wrap" Visibility="Collapsed" />
+                <DockPanel x:Name="TelegramLoginPanel" Visibility="Collapsed" Margin="0,4,0,10">
+                  <Button x:Name="TelegramReveal" DockPanel.Dock="Right" Content="Показать" Visibility="Collapsed"
+                          ToolTip="Удерживай, чтобы увидеть пароль" Margin="8,0,0,0" Focusable="False" />
+                  <Grid>
+                    <PasswordBox x:Name="TelegramLoginValue" PreviewKeyDown="SubmitTelegramLoginValue"
+                                 IsKeyboardFocusedChanged="TelegramLoginFocusChanged" PreviewKeyUp="TelegramLoginKeyUp"
+                                 PasswordChanged="TelegramAnswerChanged"
+                                 Background="#272930" Foreground="#E1E1E4" BorderBrush="#494D57" Padding="8" />
+                    <TextBlock x:Name="TelegramPreview" Background="#272930" Padding="9" IsHitTestVisible="False"
+                               TextWrapping="Wrap" IsVisibleChanged="TelegramPreviewVisibilityChanged">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                          <Setter Property="Visibility" Value="Collapsed" />
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsPressed, ElementName=TelegramReveal}" Value="True">
+                              <Setter Property="Visibility" Value="Visible" />
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                  </Grid>
+                </DockPanel>
+                <TextBlock x:Name="TelegramKeyboard" Visibility="Collapsed" Foreground="#BCBEC5" Margin="0,0,0,10" TextWrapping="Wrap" />
                 <WrapPanel Margin="0,0,0,12">
                   <Button x:Name="TelegramConnectButton" Content="Подключить" Click="ConnectTelegram" Margin="0,0,8,0" />
                   <Button x:Name="TelegramDisconnectButton" Content="Сбросить подключение" Click="DisconnectTelegram" />
@@ -541,7 +567,11 @@
                   <Button Content="Сохранить команду" Click="SaveAppCommand" Margin="0,0,6,6" />
                   <Button x:Name="RemoveAppCommandButton" Content="Удалить команду" IsEnabled="False"
                           Click="RemoveAppCommand" Margin="0,0,6,6" />
+                  <Button x:Name="ResetAppCommandButton" Content="Сбросить настройки команды" Visibility="Collapsed"
+                          Click="ResetAppCommand" Margin="0,0,6,6" />
                   <Button Content="Новая команда" Click="NewAppCommand" Margin="0,0,0,6" />
+                  <Button x:Name="RestoreTelegramCommandButton" Content="Вернуть «Напиши в Telegram»" Visibility="Collapsed"
+                          Click="RestoreTelegramCommand" Margin="0,0,6,6" />
                 </WrapPanel>
                 <TextBlock x:Name="AppCommandStatus" Text="Выбери команду или создай новую."
                            Foreground="#BCBEC5" TextWrapping="Wrap" Margin="0,8,0,0" />

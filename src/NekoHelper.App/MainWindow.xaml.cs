@@ -259,8 +259,12 @@ public partial class MainWindow : Window
             LoadCommandSteps(GetEditableSteps(command));
             if (command.Responses is { Length: > 0 })
                 AddCard(new(StepKind.Speak, string.Join(Environment.NewLine, command.Responses)), false);
-            RemoveAppCommandButton.Content = command.BuiltInCommand is null ? "Удалить команду" : "Сбросить настройки команды";
-            RemoveAppCommandButton.IsEnabled = (settings.AppCommands ?? []).Contains(command);
+            bool saved = (settings.AppCommands ?? []).Contains(command);
+            bool canDelete = command.BuiltInCommand == TelegramCommand || (command.BuiltInCommand is null && saved);
+            RemoveAppCommandButton.Visibility = canDelete ? Visibility.Visible : Visibility.Collapsed;
+            RemoveAppCommandButton.IsEnabled = canDelete;
+            ResetAppCommandButton.Visibility = command.BuiltInCommand is not null && saved
+                ? Visibility.Visible : Visibility.Collapsed;
             AppCommandStatus.Text = command.BuiltInCommand is null
                 ? "Действия выполняются сверху вниз."
                 : "Встроенное действие можно заменить, переставить или дополнить.";
@@ -327,24 +331,62 @@ public partial class MainWindow : Window
 
     private void RemoveAppCommand(object sender, RoutedEventArgs e)
     {
-        if (AppCommandsList.SelectedItem is not AppCommand command ||
-            settings.AppCommands is not { } commands || !commands.Contains(command))
+        if (AppCommandsList.SelectedItem is not AppCommand command || command.BuiltInCommand is not (null or TelegramCommand))
             return;
+        RemoveCommandSettings(command, reset: false);
+    }
 
-        var previousSettings = settings;
-        settings = settings with { AppCommands = [.. commands.Where(item => item != command)] };
-        if (!SaveSettings())
-        {
-            settings = previousSettings;
-            AppCommandStatus.Text = "Не удалось сохранить изменения. Команда осталась в списке.";
+    private void ResetAppCommand(object sender, RoutedEventArgs e)
+    {
+        if (AppCommandsList.SelectedItem is AppCommand { BuiltInCommand: not null } command)
+            RemoveCommandSettings(command, reset: true);
+    }
+
+    private void RemoveCommandSettings(AppCommand command, bool reset)
+    {
+        var commands = settings.AppCommands ?? [];
+        bool removeTelegram = !reset && command.BuiltInCommand == TelegramCommand;
+        if (!removeTelegram && !commands.Contains(command))
             return;
-        }
+        if (!SaveCommandList(settings with
+            {
+                AppCommands = [.. commands.Where(item => item != command)],
+                TelegramCommandRemoved = settings.TelegramCommandRemoved || removeTelegram
+            }))
+            return;
 
         UpdateCommandHotkey(command, null);
-        RefreshAppCommands(resetBuiltIn: command.BuiltInCommand);
-        AppCommandStatus.Text = command.BuiltInCommand is null
-            ? $"Команда «{command.Name}» удалена."
-            : "Настройки сброшены. Восстановлены исходная фраза и действия.";
+        RefreshAppCommands(resetBuiltIn: reset ? command.BuiltInCommand : null);
+        AppCommandStatus.Text = reset
+            ? "Настройки сброшены. Восстановлены исходная фраза и действия."
+            : $"Команда «{command.Name}» удалена.";
+    }
+
+    private bool SaveCommandList(OverlaySettings updated)
+    {
+        var previous = settings;
+        settings = updated;
+        if (SaveSettings())
+            return true;
+        settings = previous;
+        AppCommandStatus.Text = "Не удалось сохранить изменения. Список команд остался прежним.";
+        return false;
+    }
+
+    private void RestoreTelegramCommand(object sender, RoutedEventArgs e)
+    {
+        if (!settings.TelegramCommandRemoved)
+            return;
+        if (VisibleAppCommands().Any(item => (item.Phrases ?? []).Prepend(item.Name)
+                .Any(phrase => NormalizeAppName(phrase.Replace(CommandPhrases.Placeholder, "")) == NormalizeAppName(TelegramCommand))))
+        {
+            AppCommandStatus.Text = "Фраза «Напиши в Telegram» уже занята. Сначала измени её в другой команде.";
+            return;
+        }
+        if (!SaveCommandList(settings with { TelegramCommandRemoved = false }))
+            return;
+        RefreshAppCommands(resetBuiltIn: TelegramCommand);
+        AppCommandStatus.Text = "Встроенная команда «Напиши в Telegram» восстановлена.";
     }
 
     private void NewAppCommand(object sender, RoutedEventArgs e)
@@ -357,8 +399,9 @@ public partial class MainWindow : Window
 
     private void ClearAppCommandEditor()
     {
-        RemoveAppCommandButton.Content = "Удалить команду";
+        RemoveAppCommandButton.Visibility = Visibility.Visible;
         RemoveAppCommandButton.IsEnabled = false;
+        ResetAppCommandButton.Visibility = Visibility.Collapsed;
         SetCommandShortcutDraft(null);
         AppCommandName.Clear();
         AppCommandPhrases.Clear();
@@ -371,7 +414,11 @@ public partial class MainWindow : Window
         var saved = settings.AppCommands ?? [];
         foreach (string command in CommandText.BuiltInExamples.Concat(MusicAndVideoCommands).Concat(ModeCommands)
                      .Concat(DesktopCommands.Select(item => item.Phrase)).Distinct())
+        {
+            if (settings.TelegramCommandRemoved && command == TelegramCommand)
+                continue;
             yield return saved.FirstOrDefault(item => item.BuiltInCommand == command) ?? new(command, "", command);
+        }
         foreach (var command in saved.Where(item => item.BuiltInCommand is null))
             yield return command;
     }
@@ -379,6 +426,7 @@ public partial class MainWindow : Window
     private void RefreshAppCommands(AppCommand? selected = null, string? resetBuiltIn = null)
     {
         var visible = VisibleAppCommands().ToArray();
+        RestoreTelegramCommandButton.Visibility = settings.TelegramCommandRemoved ? Visibility.Visible : Visibility.Collapsed;
         AppCommandsList.IsDropDownOpen = false;
         AppCommandsList.ItemsSource = visible;
         AppCommandsList.SelectedItem = selected ?? (resetBuiltIn is null ? null :
@@ -1249,6 +1297,9 @@ public partial class MainWindow : Window
         }
         if (TryTelegramCommand(command, out string telegramMessage))
         {
+            // A disabled message command must not fall through to a web search with the message text.
+            if (settings.TelegramCommandRemoved)
+                return "Команда «Напиши в Telegram» удалена. Вернуть её можно в разделе «Мои команды».";
             onMatched(null);
             route?.Invoke("Отправить в Telegram");
             return await SendTelegramAsync(telegramMessage);
