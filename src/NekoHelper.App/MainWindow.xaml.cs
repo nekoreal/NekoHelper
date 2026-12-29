@@ -157,6 +157,8 @@ public partial class MainWindow : Window
         {
             if (tray is null)
             {
+                if (File.Exists(TelegramProfilePath) && File.Exists(TelegramSessionPath))
+                    _ = EnsureTelegramConnectedAsync();
                 RefreshApplicationEventMonitoring();
                 tray = new TrayMenu(ShowOverlay, () => ShowRequest(), ToggleAvatar, Close);
                 RefreshAppCommands();
@@ -1293,7 +1295,7 @@ public partial class MainWindow : Window
         {
             onMatched(null);
             route?.Invoke(desktop.Command.Phrase);
-            return await RunCommandStepAsync(desktop.Command.Kind, desktop.Argument, desktop.Argument, showPlayer: false);
+            return await RunCommandStepAsync(new(desktop.Command.Kind, desktop.Argument), desktop.Argument);
         }
         if (TryTelegramCommand(command, out string telegramMessage))
         {
@@ -1328,7 +1330,7 @@ public partial class MainWindow : Window
             onMatched(mediaCommand);
             if (mediaCommand is null)
                 route?.Invoke("Управление записью или повтором");
-            return await RunCommandStepAsync(recordingAction, recordingArgument, recordingArgument, showPlayer: false);
+            return await RunCommandStepAsync(new(recordingAction, recordingArgument), recordingArgument);
         }
         if (TryVideoQuery(command, out string videoQuery))
         {

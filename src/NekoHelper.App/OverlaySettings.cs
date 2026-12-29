@@ -106,5 +106,6 @@ internal enum StepKind
 internal sealed record MusicPlaybackPreference(string? Track, bool Shuffle);
 
 internal sealed record CommandStep(StepKind Kind, string Argument, bool ShowPlayer = false, NoticeOptions? Notification = null,
-    bool SpeakTrackTitle = false, TelegramGroupTarget? TelegramGroup = null);
+    bool SpeakTrackTitle = false, TelegramGroupTarget? TelegramGroup = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ConfirmTelegramSend = false);
 internal sealed record TelegramGroupTarget(long AccountId, long Id, bool IsSupergroup, string Title);

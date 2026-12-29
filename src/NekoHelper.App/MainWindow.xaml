@@ -197,7 +197,7 @@
               </ScrollViewer.Style>
               <StackPanel Margin="0,0,12,0" IsVisibleChanged="TelegramPanelVisibilityChanged">
                 <TextBlock Text="Telegram" FontSize="20" Margin="0,0,0,12" />
-                <TextBlock Text="Подключи личный аккаунт, чтобы Ника могла отправлять сообщения от твоего имени после подтверждения." TextWrapping="Wrap" />
+                <TextBlock Text="Ника автоматически подключается к сохранённому аккаунту при запуске. Подтверждение перед отправкой можно включить в каждом действии Telegram." TextWrapping="Wrap" />
                 <StackPanel x:Name="TelegramCredentials">
                   <Button Content="Получить API ID и API hash ↗" Click="OpenTelegramCredentials" HorizontalAlignment="Left" Margin="0,10,0,12" />
                   <TextBlock Text="API ID" />

@@ -66,8 +66,8 @@ public partial class MainWindow
         new(StepKind.Speak, "Озвучить текст", "Озвучивает текст. Из нескольких строк выбирает одну случайно."),
         new(StepKind.Video, "Искать видео на YouTube", "Открывает результаты поиска YouTube во вкладке оверлея."),
         new(StepKind.SearchWeb, "Искать в Google", "Открывает результаты поиска Google во вкладке оверлея."),
-        new(StepKind.SendTelegramMessage, "Отправить сообщение в Telegram", "Показывает получателя и сообщение перед отправкой с твоего аккаунта."),
-        new(StepKind.SendTelegramSelection, "Отправить выделенное или буфер в Telegram", "Отправляет выделенный текст, а если его нет — текст, фото или файлы из буфера обмена. Показывает подтверждение."),
+        new(StepKind.SendTelegramMessage, "Отправить сообщение в Telegram", "Отправляет текст от твоего имени в личный чат, группу или Избранное. Можно включить подтверждение."),
+        new(StepKind.SendTelegramSelection, "Отправить выделенное или буфер в Telegram", "Отправляет выделенный текст, а если его нет — текст, фото или файлы из буфера обмена. Можно включить подтверждение."),
         new(StepKind.RecognizeMusic, "Шазам", "Распознаёт музыку с выбранного источника через Shazam и останавливает захват, когда найдёт песню."),
         new(StepKind.SearchMusic, "Поиск музыки", "Открывает окно поиска музыки. Можно сразу передать запрос."),
         new(StepKind.SelectTab, "Выбрать вкладку", "Переключается на уже открытую вкладку по её названию."),
@@ -205,6 +205,8 @@ public partial class MainWindow
         var groupStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
         telegramGroupRow.Children.Add(pickGroup);
         telegramGroupRow.Children.Add(clearGroup);
+        var confirmTelegram = new CheckBox { Content = "Подтверждать перед отправкой", IsChecked = step.ConfirmTelegramSend,
+            Foreground = Foreground, Margin = new Thickness(0, 7, 0, 0), Visibility = Visibility.Collapsed };
         var showPlayer = new CheckBox { Content = "Открыть плеер", IsChecked = step.ShowPlayer,
             Foreground = Foreground, Margin = new Thickness(0, 7, 0, 0), Visibility = Visibility.Collapsed };
         var speakTrackTitle = new CheckBox { Content = "Озвучить название песни", IsChecked = step.SpeakTrackTitle,
@@ -233,6 +235,7 @@ public partial class MainWindow
         fields.Children.Add(choices);
         fields.Children.Add(telegramGroupRow);
         fields.Children.Add(groupStatus);
+        fields.Children.Add(confirmTelegram);
         fields.Children.Add(showPlayer);
         fields.Children.Add(speakTrackTitle);
         fields.Children.Add(noticeFields);
@@ -268,6 +271,8 @@ public partial class MainWindow
             if (kind.SelectedItem is not StepOption option)
                 return;
             string value = argument.Text.Trim();
+            bool isTelegram = option.Kind is StepKind.SendTelegramMessage or StepKind.SendTelegramSelection;
+            var group = isTelegram ? telegramGroup : null;
             box.Tag = new CommandStep(option.Kind, value,
                 (option.Kind is StepKind.Music or StepKind.PlayCategory or StepKind.PlayTrack) && showPlayer.IsChecked == true,
                 option.Kind == StepKind.ShowNotification
@@ -275,8 +280,8 @@ public partial class MainWindow
                         (int)noticeSeconds.Value, useCustomOpacity.IsChecked == true ? (int)noticeOpacity.Value : null)
                     : null,
                 SpeakTrackTitle: option.Kind == StepKind.RecognizeMusic && speakTrackTitle.IsChecked == true,
-                TelegramGroup: option.Kind is StepKind.SendTelegramMessage or StepKind.SendTelegramSelection ? telegramGroup : null);
-            var group = option.Kind is StepKind.SendTelegramMessage or StepKind.SendTelegramSelection ? telegramGroup : null;
+                TelegramGroup: group,
+                ConfirmTelegramSend: isTelegram && confirmTelegram.IsChecked == true);
             clearGroup.Visibility = group is null ? Visibility.Collapsed : Visibility.Visible;
             groupStatus.Visibility = group is null ? Visibility.Collapsed : Visibility.Visible;
             groupStatus.Text = group?.Title;
@@ -324,6 +329,8 @@ public partial class MainWindow
         showPlayer.Unchecked += (_, _) => Update();
         speakTrackTitle.Checked += (_, _) => Update();
         speakTrackTitle.Unchecked += (_, _) => Update();
+        confirmTelegram.Checked += (_, _) => Update();
+        confirmTelegram.Unchecked += (_, _) => Update();
         noticeColor.SelectionChanged += (_, _) => Update();
         noticeSeconds.ValueChanged += (_, _) => Update();
         noticeOpacity.ValueChanged += (_, _) => Update();
@@ -340,6 +347,7 @@ public partial class MainWindow
             }
             var type = option.Kind;
             telegramGroupRow.Visibility = type is StepKind.SendTelegramMessage or StepKind.SendTelegramSelection ? Visibility.Visible : Visibility.Collapsed;
+            confirmTelegram.Visibility = telegramGroupRow.Visibility;
             speakTrackTitle.Visibility = type == StepKind.RecognizeMusic ? Visibility.Visible : Visibility.Collapsed;
             noticeFields.Visibility = type == StepKind.ShowNotification ? Visibility.Visible : Visibility.Collapsed;
             showPlayer.Visibility = type is StepKind.Music or StepKind.PlayCategory or StepKind.PlayTrack ? Visibility.Visible : Visibility.Collapsed;
@@ -453,6 +461,7 @@ public partial class MainWindow
 
     private static bool ValidStep(CommandStep step) => step.Kind switch
     {
+        StepKind.SendTelegramSelection => true,
         StepKind.RecognizeMusic => MusicRecognition.IsValidSource(step.Argument),
         StepKind.AddRecordingMarker => true,
         StepKind.Wait => TrySeconds(step.Argument, out _),
@@ -498,6 +507,9 @@ public partial class MainWindow
             return (phraseMatch.Command, phraseMatch.Query);
         if (open is not null && MatchSequenceNames(commands, input, open, approximate: false).FirstOrDefault() is { } openMatch)
             return (openMatch, "");
+        if (TryTelegramCommand(input, out var message) &&
+            commands.FirstOrDefault(item => item.BuiltInCommand == TelegramCommand) is { } configuredTelegram)
+            return (configuredTelegram, message);
         if (MatchDesktopCommand(input) is { } desktop)
         {
             var configured = commands.FirstOrDefault(item => item.BuiltInCommand == desktop.Command.Phrase);
@@ -713,12 +725,10 @@ public partial class MainWindow
         {
             if (scenarioLifetime.IsCancellationRequested)
                 return "Выполнение отменено.";
-            string argument = step.Argument.Replace("{запрос}", query, StringComparison.Ordinal);
             string? error;
             try
             {
-                error = await RunCommandStepAsync(step.Kind, argument, query, step.ShowPlayer, step.Notification, step.SpeakTrackTitle, step.TelegramGroup,
-                    fixedSpeech: !step.Argument.Contains("{запрос}", StringComparison.OrdinalIgnoreCase));
+                error = await RunCommandStepAsync(step, query);
             }
             catch (OperationCanceledException) when (scenarioLifetime.IsCancellationRequested)
             {
@@ -734,15 +744,15 @@ public partial class MainWindow
         return errors.Count == 0 ? null : string.Join(Environment.NewLine, errors);
     }
 
-    private async Task<string?> RunCommandStepAsync(StepKind kind, string argument, string query, bool showPlayer,
-        NoticeOptions? notice = null, bool speakTrackTitle = false, TelegramGroupTarget? telegramGroup = null, bool fixedSpeech = false)
+    private async Task<string?> RunCommandStepAsync(CommandStep step, string query)
     {
-        switch (kind)
+        string argument = step.Argument.Replace(CommandPhrases.Placeholder, query, StringComparison.Ordinal);
+        switch (step.Kind)
         {
             case StepKind.SendTelegramSelection:
-                return await SendTelegramSelectionAsync(argument, telegramGroup);
+                return await SendTelegramSelectionAsync(argument, step.TelegramGroup, step.ConfirmTelegramSend);
             case StepKind.SendTelegramMessage:
-                return await SendTelegramAsync(argument, telegramGroup);
+                return await SendTelegramAsync(argument, step.TelegramGroup, step.ConfirmTelegramSend);
             case StepKind.ScheduleReminder:
                 return ScheduleReminderCommand(argument);
             case StepKind.ShutdownComputer:
@@ -753,11 +763,11 @@ public partial class MainWindow
                 return MinimizeDesktopWindows();
             case StepKind.MinimizeFocusedWindow:
             case StepKind.CloseFocusedWindow:
-                return await OperateOnFocusedWindowAsync(kind);
+                return await OperateOnFocusedWindowAsync(step.Kind);
             case StepKind.PauseVideo:
             case StepKind.ResumeVideo:
             case StepKind.ToggleVideo:
-                return await ControlVideoAsync(kind);
+                return await ControlVideoAsync(step.Kind);
             case StepKind.SetNotifications:
                 if (!TryReadNotifications(argument, out bool? enabled))
                     return "Укажи «Включить» или «Выключить» либо оставь поле пустым.";
@@ -820,26 +830,27 @@ public partial class MainWindow
             case StepKind.Volume:
                 return await SetRequestedMusicVolumeAsync(argument);
             case StepKind.PlayTrack:
-                return await PlayRequestedTrackAsync(argument, showPlayer);
+                return await PlayRequestedTrackAsync(argument, step.ShowPlayer);
             case StepKind.PlayCategory:
-                return await PlayRequestedCategoryAsync(argument, showPlayer);
+                return await PlayRequestedCategoryAsync(argument, step.ShowPlayer);
             case StepKind.Music:
                 if (argument.Length > 0)
-                    return await PlayRequestedCategoryAsync(argument, showPlayer);
+                    return await PlayRequestedCategoryAsync(argument, step.ShowPlayer);
                 var playbackError = MusicPlayer.Run(MusicAction.Play, "");
-                if (playbackError is null && showPlayer)
+                if (playbackError is null && step.ShowPlayer)
                     ShowMusicPlayer();
                 return playbackError;
             case StepKind.Speak:
                 var lines = SpeechLines(argument);
                 if (lines.Length == 0)
                     return "Нет текста для озвучки.";
+                bool fixedSpeech = !step.Argument.Contains(CommandPhrases.Placeholder, StringComparison.OrdinalIgnoreCase);
                 return await SpeakConfiguredAsync(lines[Random.Shared.Next(lines.Length)], fixedSpeech)
                     ? null : "Голос Ники недоступен.";
             case StepKind.ShowNotification:
                 if (string.IsNullOrWhiteSpace(argument))
                     return "Нет текста для уведомления.";
-                notifications.Show(argument, notice ?? new NoticeOptions());
+                notifications.Show(argument, step.Notification ?? new NoticeOptions());
                 return null;
             case StepKind.Video:
                 return await OpenVideoSearchAsync(argument.Length == 0 ? query : argument);
@@ -866,7 +877,7 @@ public partial class MainWindow
             case StepKind.ShowMusic:
                 return await ExecuteCommandAsync("открой плеер", _ => { }, allowSequences: false);
             case StepKind.RecognizeMusic:
-                return StartMusicRecognition(argument, speakTrackTitle);
+                return StartMusicRecognition(argument, step.SpeakTrackTitle);
             case StepKind.SearchMusic:
                 MusicPlayer.ShowMusicSearch(argument);
                 return null;

@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media.Imaging;
 using TL;
 using WTelegram;
 
@@ -25,6 +26,7 @@ public partial class MainWindow
     private string? telegramLoginStep;
     private bool telegramAuthenticated;
     private bool telegramBusy;
+    private Task<string?>? telegramResume;
     private bool telegramConfirmWhitespace;
     private string? telegramPasswordHint;
 
@@ -109,7 +111,7 @@ public partial class MainWindow
 
     private async void ConnectTelegram(object sender, RoutedEventArgs e)
     {
-        if (telegramBusy)
+        if (telegramBusy || telegramResume is { IsCompleted: false })
             return;
         try
         {
@@ -209,7 +211,7 @@ public partial class MainWindow
 
     private async void DisconnectTelegram(object sender, RoutedEventArgs e)
     {
-        if (telegramBusy)
+        if (telegramBusy || telegramResume is { IsCompleted: false })
             return;
         SetTelegramBusy(true);
         try
@@ -218,8 +220,9 @@ public partial class MainWindow
             if (profile is not null)
             {
                 telegram ??= CreateTelegramClient(profile);
-                if (telegramAuthenticated || (telegramLoginStep is null && telegram.UserId != 0 &&
-                                               await telegram.Login(profile.Phone) is null))
+                if (!telegramAuthenticated && telegramLoginStep is null && telegram.UserId != 0)
+                    await telegram.LoginUserIfNeeded(reloginOnFailedResume: false);
+                if (telegramAuthenticated || telegram.User is not null)
                     await telegram.Auth_LogOut();
             }
             TelegramStatus.Text = "Telegram отключён.";
@@ -265,6 +268,7 @@ public partial class MainWindow
         {
             "api_id" => profile.ApiId,
             "api_hash" => profile.ApiHash,
+            "phone_number" => profile.Phone,
             "session_pathname" => TelegramSessionPath,
             "session_key" => profile.SessionKey,
             _ => null!
@@ -335,18 +339,50 @@ public partial class MainWindow
         return match.Success && message.Length is > 0 and <= 4096;
     }
 
-    private async Task<string?> EnsureTelegramConnectedAsync()
+    private Task<string?> EnsureTelegramConnectedAsync()
     {
         if (telegramAuthenticated)
+            return Task.FromResult<string?>(null);
+        if (telegramResume is { IsCompleted: false })
+            return telegramResume;
+        if (telegramLoginStep is not null || !File.Exists(TelegramSessionPath) || !File.Exists(TelegramProfilePath))
+            return Task.FromResult<string?>("Сначала подключи аккаунт в настройках Telegram.");
+        return telegramResume = ResumeTelegramSessionAsync();
+    }
+
+    private async Task<string?> ResumeTelegramSessionAsync()
+    {
+        TelegramConnectButton.IsEnabled = TelegramDisconnectButton.IsEnabled = false;
+        TelegramStatus.Text = "Восстанавливаю подключение к Telegram…";
+        try
+        {
+            var profile = await Task.Run(ReadTelegramProfile);
+            if (scenarioLifetime.IsCancellationRequested)
+                return "Выполнение отменено.";
+            if (profile is null)
+                return TelegramStatus.Text = "Сначала подключи аккаунт в настройках Telegram.";
+            telegram ??= CreateTelegramClient(profile);
+            // LoginUserIfNeeded starts a new login when the session has no authorized user.
+            if (telegram.UserId == 0)
+                return TelegramStatus.Text = "Заверши вход в настройках Telegram.";
+            await telegram.LoginUserIfNeeded(reloginOnFailedResume: false);
+            if (scenarioLifetime.IsCancellationRequested)
+                return "Выполнение отменено.";
+            ApplyTelegramLoginStep(null);
             return null;
-        var profile = ReadTelegramProfile();
-        if (profile is null || telegramLoginStep is not null || !File.Exists(TelegramSessionPath))
-            return "Сначала подключи аккаунт в настройках Telegram.";
-        telegram ??= CreateTelegramClient(profile);
-        if (telegram.UserId == 0)
-            return "Заверши вход в настройках Telegram.";
-        await AdvanceTelegramLoginAsync(profile.Phone);
-        return telegramAuthenticated ? null : "Сессия истекла. Заверши вход в настройках Telegram.";
+        }
+        catch (Exception error)
+        {
+            if (scenarioLifetime.IsCancellationRequested)
+                return "Выполнение отменено.";
+            ResetTelegramLogin();
+            return TelegramStatus.Text = error is TL.RpcException rpc ? TelegramError(rpc) :
+                "Не удалось восстановить сеанс Telegram. Проверь соединение и нажми «Подключить».";
+        }
+        finally
+        {
+            TelegramConnectButton.IsEnabled = TelegramDisconnectButton.IsEnabled = !telegramBusy;
+        }
     }
 
     private static bool IsTelegramGroup(ChatBase chat) => chat.IsActive && !chat.IsChannel && chat is Chat or Channel;
@@ -447,8 +483,12 @@ public partial class MainWindow
         finally { SetTelegramBusy(false); }
     }
 
-    private async Task<string?> SendTelegramSelectionAsync(string recipient, TelegramGroupTarget? group)
+    private sealed record TelegramSelection(AnswerWindow Card, string Text, string[] Files, BitmapSource? Image);
+
+    private async Task<string?> SendTelegramSelectionAsync(string recipient, TelegramGroupTarget? group, bool confirm)
     {
+        if (telegramBusy)
+            return "Telegram уже выполняет другое действие.";
         var context = focusedCommandWindow.Value;
         var target = context.IsRequest ? context.Target : CaptureFocusedWindow();
         string? text = null;
@@ -462,7 +502,7 @@ public partial class MainWindow
         }
 
         string[] files = [];
-        byte[]? image = null;
+        BitmapSource? image = null;
         if (string.IsNullOrWhiteSpace(text))
         {
             try
@@ -473,16 +513,13 @@ public partial class MainWindow
                     if (files.Length == 0 || files.Any(path => !Path.IsPathFullyQualified(path) || !File.Exists(path)))
                         return "В буфере обмена есть папка или недоступный файл.";
                 }
-                else if (Clipboard.GetImage() is { } bitmap)
-                {
-                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
-                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
-                    using var data = new MemoryStream();
-                    encoder.Save(data);
-                    image = data.ToArray();
-                }
                 else
-                    text = Clipboard.GetText();
+                {
+                    image = TelegramImages.ReadPng(Clipboard.GetDataObject())
+                        ?? TelegramImages.NormalizeBitmap(Clipboard.GetImage());
+                    if (image is null)
+                        text = Clipboard.GetText();
+                }
             }
             catch (System.Runtime.InteropServices.ExternalException)
             {
@@ -491,10 +528,55 @@ public partial class MainWindow
         }
         if (files.Length == 0 && image is null && string.IsNullOrWhiteSpace(text))
             return "Выдели текст или скопируй текст, фото либо файл.";
+        if (telegramBusy || scenarioLifetime.IsCancellationRequested)
+            return "Отправка отменена.";
         recipient = recipient.Trim();
         if (recipient.Length == 0)
             recipient = "Избранное";
-        return await SendTelegramAsync($"{recipient}: {text}", group, files, image, text);
+        string preview = files.Length > 0 ? string.Join(Environment.NewLine, files.Select(Path.GetFileName)) : text ?? "";
+        answerWindow?.Close();
+        var card = new AnswerWindow(null, initialText: preview)
+        {
+            Title = "Telegram · Ника", SizeToContent = SizeToContent.Height,
+            MaxHeight = Math.Min(430, SystemParameters.WorkArea.Height - 24)
+        };
+        if (image is not null)
+            card.AddPreviewImage(image);
+        card.SetStatus("Telegram · Готовлю отправку…");
+        answerWindow = card;
+        card.Closed += (_, _) =>
+        {
+            if (answerWindow == card)
+                answerWindow = null;
+        };
+        card.Show();
+        var selection = new TelegramSelection(card, text ?? "", files, image);
+        string? error = await SendTelegramAsync(recipient, group, confirm, selection);
+        if (card.IsVisible)
+        {
+            if (error is not null)
+                card.SetStatus(error);
+            card.CloseAfter(TimeSpan.FromSeconds(6));
+        }
+        return error;
+    }
+
+    private static async Task<bool> ConfirmTelegramPreviewAsync(AnswerWindow card, string destination)
+    {
+        if (!card.IsVisible)
+            return false;
+        card.SetStatus($"Telegram · Отправить в {destination}?");
+        var choice = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Cancel(object? sender, EventArgs e) => choice.TrySetResult(false);
+        card.Closed += Cancel;
+        var send = card.AddSecondaryAction(_ => choice.TrySetResult(true));
+        send.Content = "Отправить";
+        var cancel = card.AddSecondaryAction(_ => card.Close());
+        cancel.Content = "Отмена";
+        bool accepted = await choice.Task;
+        card.Closed -= Cancel;
+        send.Visibility = cancel.Visibility = Visibility.Collapsed;
+        return accepted && card.IsVisible;
     }
 
     private static string? ReadTelegramSelection(FocusedWindow target)
@@ -528,15 +610,22 @@ public partial class MainWindow
         }
     }
 
-    private async Task<string?> SendTelegramAsync(string input, TelegramGroupTarget? group = null,
-        string[]? files = null, byte[]? image = null, string? selectedText = null)
+    private async Task<string?> SendTelegramAsync(string input, TelegramGroupTarget? group = null, bool confirm = false,
+        TelegramSelection? selection = null)
     {
+        var card = selection?.Card;
+        var files = selection?.Files;
+        var image = selection?.Image;
         string recipient = "";
         bool attachment = files is { Length: > 0 } || image is not null;
-        string message = selectedText ?? input.Trim();
-        if (attachment)
-            input = input.Split(':', 2)[0] + ": вложение";
-        if (group is null && !TryTelegramMessage(input, out recipient, out message))
+        string message = selection?.Text ?? input.Trim();
+        if (card is not null && group is null)
+        {
+            if (!Regex.IsMatch(input, @"\A(?:@[a-z0-9_]{1,32}|избранное)\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                return "Укажи @username, Избранное или выбери группу.";
+            recipient = input;
+        }
+        else if (group is null && !TryTelegramMessage(input, out recipient, out message))
             return TelegramFormat + " До 4096 символов.";
         if (!attachment && (message.Length is 0 or > 4096))
             return "Введи текст сообщения до 4096 символов.";
@@ -547,6 +636,20 @@ public partial class MainWindow
         bool sending = false;
         try
         {
+            if (selection is { Files.Length: > 0 })
+            {
+                var photos = selection.Files.Where(TelegramImages.IsPhotoFile).Take(4).ToArray();
+                foreach (string path in photos)
+                {
+                    var preview = await Task.Run(() => TelegramImages.FilePreview(path));
+                    if (!selection.Card.IsVisible)
+                        break;
+                    if (preview is not null)
+                        selection.Card.AddPreviewImage(preview, thumbnail: photos.Length > 1);
+                }
+            }
+            if (scenarioLifetime.IsCancellationRequested || (confirm && card is { IsVisible: false }))
+                return "Отправка отменена.";
             if (await EnsureTelegramConnectedAsync() is { } problem)
                 return problem;
 
@@ -574,15 +677,23 @@ public partial class MainWindow
                 destination = $"{user.first_name} {user.last_name}".Trim() + $" ({recipient})";
             }
 
-            string preview = image is not null ? "Фото из буфера обмена" :
-                files is { Length: > 0 } ? string.Join(Environment.NewLine, files) : message;
-            if (!ConfirmTelegramMessage(destination, preview, image))
-                return "Отправка отменена.";
+            if (confirm)
+            {
+                bool accepted = card is null ? ConfirmTelegramMessage(destination, message)
+                    : await ConfirmTelegramPreviewAsync(card, destination);
+                if (!accepted)
+                    return "Отправка отменена.";
+            }
 
+            card?.SetStatus($"Telegram · Отправляю в {destination}…");
             sending = true;
             if (image is not null)
             {
-                using var data = new MemoryStream(image, writable: false);
+                using var data = new MemoryStream();
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(image));
+                encoder.Save(data);
+                data.Position = 0;
                 var upload = await telegram!.UploadFileAsync(data, "clipboard.png");
                 await telegram.SendMediaAsync(peer, "", upload, "photo");
             }
@@ -596,6 +707,7 @@ public partial class MainWindow
             }
             else
                 await telegram!.SendMessageAsync(peer, message);
+            card?.SetStatus($"Telegram · Отправлено в {destination}");
             return null;
         }
         catch (TL.RpcException error)
@@ -612,7 +724,7 @@ public partial class MainWindow
         finally { SetTelegramBusy(false); }
     }
 
-    private static bool ConfirmTelegramMessage(string recipient, string message, byte[]? image = null)
+    private static bool ConfirmTelegramMessage(string recipient, string message)
     {
         var close = new System.Windows.Controls.Button { Content = "Отмена", IsCancel = true, Margin = new Thickness(0, 0, 8, 0) };
         var send = new System.Windows.Controls.Button { Content = "Отправить" };
@@ -633,15 +745,6 @@ public partial class MainWindow
         System.Windows.Controls.DockPanel.SetDock(footer, System.Windows.Controls.Dock.Bottom);
         panel.Children.Add(title);
         panel.Children.Add(footer);
-        if (image is not null)
-        {
-            using var stream = new MemoryStream(image, writable: false);
-            var thumbnail = System.Windows.Media.Imaging.BitmapFrame.Create(stream,
-                System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
-            var picture = new Image { Source = thumbnail, MaxHeight = 135, Margin = new Thickness(0, 0, 0, 8) };
-            DockPanel.SetDock(picture, Dock.Top);
-            panel.Children.Add(picture);
-        }
         panel.Children.Add(new System.Windows.Controls.TextBox
         {
             Text = message, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,

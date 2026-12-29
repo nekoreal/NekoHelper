@@ -13,6 +13,7 @@ internal sealed class AnswerWindow : Window
     private readonly DispatcherTimer timer = new();
     private readonly TextBox body;
     private readonly Button actionButton;
+    private readonly Button copy = new() { Content = "Копировать", Margin = new Thickness(0, 0, 6, 0) };
     private readonly TextBlock status = new() { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap,
         Margin = new Thickness(0, 0, 0, 6), Foreground = Brushes.LightGray };
     private readonly WrapPanel actions = new();
@@ -21,7 +22,7 @@ internal sealed class AnswerWindow : Window
 
     public bool KeepOpenOnAction { get; init; }
 
-    public AnswerWindow(Action openResults, string actionLabel = "Открыть результаты Google",
+    public AnswerWindow(Action? openResults, string actionLabel = "Открыть результаты Google",
         string initialText = "Ищу короткий ответ…", bool compact = false)
     {
         var area = SystemParameters.WorkArea;
@@ -42,11 +43,10 @@ internal sealed class AnswerWindow : Window
         Resources[typeof(Button)] = CreateButtonStyle();
         var panel = new DockPanel { Margin = new Thickness(14) };
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var close = new Button { Content = "×", Width = 32, ToolTip = compact ? "Закрыть" : "Закрыть и остановить чтение" };
+        var close = new Button { Content = "×", Width = 32, ToolTip = compact || openResults is null ? "Закрыть" : "Закрыть и остановить чтение" };
         close.Click += (_, _) => Close();
         DockPanel.SetDock(close, Dock.Right);
         header.Children.Add(close);
-        var copy = new Button { Content = "Копировать", Margin = new Thickness(0, 0, 6, 0) };
         copy.Click += (_, _) => CopyAnswer();
         DockPanel.SetDock(copy, Dock.Right);
         header.Children.Add(copy);
@@ -58,13 +58,13 @@ internal sealed class AnswerWindow : Window
         actionButton = new Button
         {
             Content = actionLabel, Margin = new Thickness(0, 10, 6, 0),
-            Visibility = compact ? Visibility.Collapsed : Visibility.Visible
+            Visibility = compact || openResults is null ? Visibility.Collapsed : Visibility.Visible
         };
         actionButton.Click += (_, _) =>
         {
             if (!KeepOpenOnAction)
                 Close();
-            openResults();
+            openResults?.Invoke();
         };
         actions.Children.Add(actionButton);
         DockPanel.SetDock(actions, Dock.Bottom);
@@ -128,25 +128,38 @@ internal sealed class AnswerWindow : Window
                 else
                     continue;
                 bitmap.EndInit();
-                var image = new Image
-                {
-                    Source = bitmap, Width = 158, Height = 99,
-                    Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 8, 4)
-                };
-                var open = new Button
-                {
-                    Content = image, Padding = new Thickness(2),
-                    ToolTip = "Открыть фото", Cursor = Cursors.Hand
-                };
-                System.Windows.Automation.AutomationProperties.SetName(open, $"Открыть фото {photos.Children.Count + 1}");
-                open.Click += (_, _) => ShowPhoto(bitmap, parts.ElementAtOrDefault(1));
-                photos.Children.Add(open);
+                AddPhoto(bitmap, parts.ElementAtOrDefault(1), 158, 99);
             }
             catch (Exception error) when (error is FormatException or IOException or NotSupportedException or InvalidOperationException)
             {
                 System.Diagnostics.Debug.WriteLine(error.Message);
             }
         }
+    }
+
+    public void AddPreviewImage(BitmapSource bitmap, bool thumbnail = false)
+    {
+        if (body.Text.Length == 0)
+            copy.Visibility = body.Visibility = Visibility.Collapsed;
+        double width = Math.Max(1, (Width - 32) / (thumbnail ? 2 : 1) - 12);
+        AddPhoto(bitmap, null, width, thumbnail ? 112 : 240);
+    }
+
+    private void AddPhoto(ImageSource bitmap, string? original, double width, double height)
+    {
+        var image = new Image
+        {
+            Source = bitmap, Width = width, Height = height,
+            Stretch = Stretch.Uniform, Margin = new Thickness(0, 0, 8, 4)
+        };
+        var open = new Button
+        {
+            Content = image, Padding = new Thickness(2),
+            ToolTip = "Открыть фото", Cursor = Cursors.Hand
+        };
+        System.Windows.Automation.AutomationProperties.SetName(open, $"Открыть фото {photos.Children.Count + 1}");
+        open.Click += (_, _) => ShowPhoto(bitmap, original);
+        photos.Children.Add(open);
     }
 
     private void ShowPhoto(ImageSource source, string? original)
