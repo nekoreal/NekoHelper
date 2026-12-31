@@ -8,8 +8,7 @@
   <Border Background="#F02B2C30" BorderBrush="#565861" BorderThickness="1" CornerRadius="18" Padding="18,12">
     <DockPanel>
       <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-        <Button DockPanel.Dock="Right" Content="×" Click="Dismiss" Width="29"
-                ToolTip="Закрыть" AutomationProperties.Name="Закрыть" />
+        <Button DockPanel.Dock="Right" Style="{StaticResource NikaCloseButton}" Click="Dismiss" />
         <Label Content="Выбрать игру Steam" Target="{Binding ElementName=GameSearch}"
                Padding="0" FontSize="17" Foreground="#E4E6EB" VerticalAlignment="Center" />
       </DockPanel>

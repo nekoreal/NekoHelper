@@ -2,7 +2,7 @@ namespace NekoHelper.App;
 
 public partial class MainWindow
 {
-    private bool CanUseVoskImmediately(string text, IReadOnlyList<string> alternatives, string? greeting)
+    private bool CanUseTranscriptImmediately(string text, IReadOnlyList<string> alternatives, string? greeting)
     {
         if (ImmediateVoiceAction(text) is not { } action)
             return false;

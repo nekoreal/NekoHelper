@@ -17,8 +17,11 @@ internal sealed class WhisperCommandRecognizer(string executable, string model, 
     [DllImport("kernel32.dll")]
     private static extern uint SetErrorMode(uint mode);
 
-    public static WhisperCommandRecognizer? Find()
+    public static WhisperCommandRecognizer? Find(VoiceEngine engine)
     {
+        if (engine is VoiceEngine.TinyAsrOnly or VoiceEngine.TinyAsrOnlyLowCpu)
+            return null;
+
         string current = LocalProject.Root ?? Environment.CurrentDirectory;
         string app = AppContext.BaseDirectory;
         string? executable = new[]

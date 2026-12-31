@@ -14,3 +14,4 @@ models/
 recordings/
 local/
 TestResults/
+__pycache__/

@@ -34,7 +34,7 @@ internal sealed record OverlaySettings(Shortcut Request, Shortcut Overlay, doubl
     bool SeparateRecordingAudioTracks = true, bool CaptureRecordingCursor = false, string RecordingCodec = "libx264", int RecordingFramesPerSecond = 30, Dictionary<string, string>? MusicTrackAliases = null,
     Shortcut? AvatarShortcut = null, bool UseQwenVoice = false, string? QwenProfilePath = null, bool UseDedicatedWake = true,
     Dictionary<string, MusicPlaybackPreference>? MusicPlayback = null, bool CommandHistoryEnabled = true,
-    bool TelegramCommandRemoved = false)
+    bool TelegramCommandRemoved = false, VoiceEngine SpeechEngine = VoiceEngine.TinyAsrOnly)
 {
     private static readonly string SettingsFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NekoHelper", "overlay.json");

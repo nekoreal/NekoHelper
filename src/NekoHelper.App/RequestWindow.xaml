@@ -9,22 +9,8 @@
           CornerRadius="18" Padding="18,12">
     <StackPanel>
       <DockPanel Margin="0,0,0,6">
-        <Button DockPanel.Dock="Right" Content="×" Click="DismissRequest" Width="27" Height="25"
-                FontSize="18" Background="#41434B" Foreground="#E4E6EB"
-                ToolTip="Закрыть запрос" AutomationProperties.Name="Закрыть запрос">
-          <Button.Template>
-            <ControlTemplate TargetType="Button">
-              <Border x:Name="CloseSurface" Background="{TemplateBinding Background}" CornerRadius="6"
-                      BorderThickness="1" BorderBrush="Transparent">
-                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-              </Border>
-              <ControlTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CloseSurface" Property="Background" Value="#595D69" /></Trigger>
-                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="CloseSurface" Property="BorderBrush" Value="#A8B0C0" /></Trigger>
-              </ControlTemplate.Triggers>
-            </ControlTemplate>
-          </Button.Template>
-        </Button>
+        <Button DockPanel.Dock="Right" Style="{StaticResource NikaCloseButton}" Click="DismissRequest"
+                ToolTip="Закрыть запрос" AutomationProperties.Name="Закрыть запрос" />
         <Label Content="_Текст команды" Target="{Binding ElementName=CommandInput}"
                Padding="0" VerticalAlignment="Center" Foreground="#C4C6CE" />
       </DockPanel>

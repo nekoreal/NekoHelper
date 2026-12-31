@@ -55,7 +55,7 @@ public partial class MainWindow
         if (!IsLoaded)
             return;
         settings = settings with { ReplayMinutes = (int)e.NewValue };
-        ScheduleRecordingSettingsSave();
+        ScheduleSettingsSave();
     }
 
     private void ToggleReplayButton(object sender, RoutedEventArgs e) => SetReplay(replayCapture is null);

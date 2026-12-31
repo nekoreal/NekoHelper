@@ -58,8 +58,8 @@
     <StackPanel>
       <wv:WebView2CompositionControl x:Name="StreamView" Width="1" Height="1" IsHitTestVisible="False" Focusable="False" />
       <DockPanel Margin="0,0,0,8">
-        <Button DockPanel.Dock="Right" Content="×" Click="ClosePanel" FontSize="16"
-                Padding="8,1" AutomationProperties.Name="Закрыть поиск музыки" />
+        <Button DockPanel.Dock="Right" Style="{StaticResource NikaCloseButton}" Click="ClosePanel"
+                AutomationProperties.Name="Закрыть поиск музыки" />
         <TextBlock Text="Поиск музыки" FontSize="16" VerticalAlignment="Center" />
       </DockPanel>
       <DockPanel Margin="0,0,0,6">

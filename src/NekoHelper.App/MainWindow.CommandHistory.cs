@@ -7,7 +7,7 @@ using System.Windows.Media;
 
 namespace NekoHelper.App;
 
-internal sealed record VoiceCommandTiming(TimeSpan? Vosk, TimeSpan? Endpoint, TimeSpan? Whisper = null);
+internal sealed record VoiceCommandTiming(TimeSpan? Recognition, TimeSpan? Endpoint, TimeSpan? Whisper = null, string Engine = "Vosk");
 
 public partial class MainWindow
 {
@@ -79,7 +79,9 @@ public partial class MainWindow
         string action = selected.Count == 0 ? "Команда не определена" : string.Join(" → ", selected);
         string details = $"Выполнение · {Duration(elapsed)}";
         if (timing is not null)
-            details += $"  |  Конец фразы (оценка) · {Duration(timing.Endpoint)}  |  Vosk · {Duration(timing.Vosk)}  |  Whisper · {Duration(timing.Whisper)}";
+            details += $"  |  Конец фразы (оценка) · {Duration(timing.Endpoint)}  |  {timing.Engine} · {Duration(timing.Recognition)}";
+        if (timing?.Whisper is { } whisper)
+            details += $"  |  Whisper · {Duration(whisper)}";
         if (history.Count >= 100)
             history.RemoveAt(history.Count - 1);
         history.Insert(0, new(command, $"{DateTime.Now:HH:mm:ss} · {command} → {action} → {outcome}", details));

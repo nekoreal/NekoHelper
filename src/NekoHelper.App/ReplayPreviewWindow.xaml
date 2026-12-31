@@ -8,7 +8,7 @@
   <Border Background="#F92B2C30" BorderBrush="#565861" BorderThickness="1" CornerRadius="18" Padding="14">
     <DockPanel>
       <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8" MouseLeftButtonDown="DragHeader">
-        <Button DockPanel.Dock="Right" Content="×" Click="Dismiss" Width="29" ToolTip="Закрыть" AutomationProperties.Name="Закрыть" />
+        <Button DockPanel.Dock="Right" Style="{StaticResource NikaCloseButton}" Click="Dismiss" />
         <TextBlock x:Name="ReplayTitle" FontSize="17" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,8,0" />
       </DockPanel>
       <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">

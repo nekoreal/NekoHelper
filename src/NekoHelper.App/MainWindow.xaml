@@ -96,7 +96,7 @@
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
     <DockPanel>
-      <Button DockPanel.Dock="Right" Content="✕" Click="HideOverlay" Padding="10,3"
+      <Button DockPanel.Dock="Right" Style="{StaticResource NikaCloseButton}" Click="HideOverlay"
               ToolTip="Скрыть оверлей" AutomationProperties.Name="Скрыть оверлей" />
       <Button DockPanel.Dock="Right" x:Name="FullScreenButton" Content="□" ToolTip="На весь экран · F11" Click="ToggleFullScreen" Padding="9,3" Margin="0,0,5,0" />
       <Button DockPanel.Dock="Left" Content="Настройки" Click="ToggleSettings" Padding="10,3" Margin="0,0,12,0" />
@@ -598,12 +598,16 @@
                         Checked="ChangeVoiceEnabled" Unchecked="ChangeVoiceEnabled" />
               <TextBlock x:Name="VoiceStatus" Text="Микрофон выключен." Foreground="#BCBEC5"
                          TextWrapping="Wrap" Margin="0,10,0,0" />
-              <Label Content="Распознавание обращения" Target="{Binding ElementName=WakeModePicker}" Foreground="#E1E1E4" Margin="0,8,0,0" />
+              <Label Content="Распознавание речи" Target="{Binding ElementName=WakeModePicker}" Foreground="#E1E1E4" Margin="0,8,0,0" />
               <ComboBox x:Name="WakeModePicker" SelectionChanged="ChangeWakeMode">
-                <ComboBoxItem Content="Сначала обращение, затем команда (чаще отзывается)" />
-                <ComboBoxItem Content="Постоянно распознавать всю речь (чуть точнее)" />
+                <ComboBoxItem Content="Vosk · сначала обращение, затем команда" />
+                <ComboBoxItem Content="Vosk · вся речь" />
+                <ComboBoxItem x:Name="TinyMode" Content="TinyASR + Whisper · обычный" />
+                <ComboBoxItem x:Name="TinyLowMode" Content="TinyASR + Whisper · экономный" />
+                <ComboBoxItem x:Name="TinyOnlyMode" Content="Только TinyASR · обычный" />
+                <ComboBoxItem x:Name="TinyOnlyLowMode" Content="Только TinyASR · экономный" />
               </ComboBox>
-              <TextBlock Text="Новый режим чаще слышит обращение, но иногда срабатывает на постороннюю речь. Старый режим чуть точнее определяет, когда ты обращаешься к Нике."
+              <TextBlock x:Name="WakeModeHint"
                          Foreground="#BCBEC5" TextWrapping="Wrap" Margin="0,5,0,0" />
               <Label Content="На какие обращения отзываться" Target="{Binding ElementName=WakePhrasesInput}"
                      Foreground="#E1E1E4" Margin="0,10,0,0" />

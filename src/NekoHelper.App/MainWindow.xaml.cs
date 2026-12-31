@@ -24,7 +24,8 @@ public partial class MainWindow : Window
     private OverlaySettings settings = OverlaySettings.Load();
     private readonly OverlayNotifications notifications;
     private bool musicVisible;
-    private readonly DispatcherTimer musicSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    private readonly DispatcherTimer settingsSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    private readonly SemaphoreSlim voiceRestartGate = new(1, 1);
     private int activeOperations;
     private readonly ActivationChime chime = new();
     private readonly NikaVoice nikaVoice = new();
@@ -105,8 +106,7 @@ public partial class MainWindow : Window
             if (IsLoaded && WindowState == WindowState.Normal && RememberSize.IsChecked == true)
             {
                 settings = settings with { WindowWidth = ActualWidth, WindowHeight = ActualHeight };
-                musicSaveTimer.Stop();
-                musicSaveTimer.Start();
+                ScheduleSettingsSave();
             }
         };
         PreviewKeyDown += (_, args) =>
@@ -122,22 +122,16 @@ public partial class MainWindow : Window
         MusicPlayer.PlaybackPreferencesChanged += preferences =>
         {
             settings = settings with { MusicPlayback = preferences };
-            musicSaveTimer.Stop();
-            musicSaveTimer.Start();
+            ScheduleSettingsSave();
         };
         MusicPlayer.VolumeChanged += volume =>
         {
             if (originalModeState is not null || switchingMode)
                 return;
             settings = settings with { MusicVolume = volume };
-            musicSaveTimer.Stop();
-            musicSaveTimer.Start();
+            ScheduleSettingsSave();
         };
-        musicSaveTimer.Tick += (_, _) =>
-        {
-            musicSaveTimer.Stop();
-            SaveSettings();
-        };
+        settingsSaveTimer.Tick += (_, _) => SaveSettings();
         OverlayOpacity.Value = settings.Opacity;
         AvatarOpacity.Value = settings.AvatarOpacity is >= 0.35 and <= 1 ? settings.AvatarOpacity : 1;
         AvatarSize.Value = settings.AvatarSize is >= 48 and <= 160 ? settings.AvatarSize : 84;
@@ -151,7 +145,7 @@ public partial class MainWindow : Window
         NikaVoiceVolume.Value = settings.NikaVoiceVolume is >= 0 and <= 1 ? settings.NikaVoiceVolume : 0.35;
         NikaListeningPhrases.Text = string.Join(Environment.NewLine, CurrentListeningPhrases);
         ApplyWakePhrases();
-        WakeModePicker.SelectedIndex = settings.UseDedicatedWake ? 0 : 1;
+        ConfigureSpeechPicker();
         InitializeVoiceChoice();
         Loaded += (_, _) =>
         {
@@ -461,7 +455,13 @@ public partial class MainWindow : Window
             _ = PrepareListeningPhrasesAsync();
     }
 
-    private void ChangeNikaVoiceVolume(object sender, RoutedPropertyChangedEventArgs<double> e) => SaveNikaVoiceSettings();
+    private void ChangeNikaVoiceVolume(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded)
+            return;
+        settings = settings with { NikaVoiceVolume = e.NewValue };
+        ScheduleSettingsSave();
+    }
 
     private void ChangeVoiceWakeGreeting(object sender, RoutedEventArgs e) => SaveNikaVoiceSettings();
 
@@ -499,11 +499,56 @@ public partial class MainWindow : Window
 
     private void ResetWakePhrases(object sender, RoutedEventArgs e) => UpdateWakePhrases(null);
 
+    private void ConfigureSpeechPicker()
+    {
+        bool available = TinyAsr.FindModel() is not null;
+        TinyMode.IsEnabled = TinyLowMode.IsEnabled = TinyOnlyMode.IsEnabled = TinyOnlyLowMode.IsEnabled = available;
+        if (!available || !Enum.IsDefined(settings.SpeechEngine))
+            settings = settings with { SpeechEngine = VoiceEngine.Vosk };
+        WakeModePicker.SelectedIndex = settings.SpeechEngine switch
+        {
+            VoiceEngine.TinyAsr => 2,
+            VoiceEngine.TinyAsrLowCpu => 3,
+            VoiceEngine.TinyAsrOnly => 4,
+            VoiceEngine.TinyAsrOnlyLowCpu => 5,
+            _ => settings.UseDedicatedWake ? 0 : 1
+        };
+        UpdateSpeechHint();
+    }
+
+    private void UpdateSpeechHint()
+    {
+        WakeModeHint.Text = WakeModePicker.SelectedIndex switch
+        {
+            0 => "Отдельный словарь чаще слышит имя, но иногда срабатывает на постороннюю речь.",
+            1 => "Vosk распознаёт всю фразу и точнее отличает обращение от похожих слов.",
+            2 => "TinyASR обновляет текст по ходу речи. Если установлен Whisper, он уточняет сложные команды.",
+            3 => "TinyASR реже обновляет текст, чтобы снизить нагрузку. Если установлен Whisper, он уточняет сложные команды.",
+            4 => "TinyASR распознаёт обращение и все команды, включая длинные запросы. Whisper не запускается.",
+            _ => "Только TinyASR, без Whisper. Текст обновляется реже, чтобы снизить нагрузку на процессор."
+        };
+        if (!TinyMode.IsEnabled)
+            WakeModeHint.Text += " Для TinyASR нужна сборка с библиотекой и моделью.";
+    }
+
     private async void ChangeWakeMode(object sender, SelectionChangedEventArgs e)
     {
-        if (!IsLoaded)
+        if (!IsLoaded || WakeModePicker.SelectedIndex < 0)
             return;
-        settings = settings with { UseDedicatedWake = WakeModePicker.SelectedIndex == 0 };
+        var engine = WakeModePicker.SelectedIndex switch
+        {
+            2 => VoiceEngine.TinyAsr,
+            3 => VoiceEngine.TinyAsrLowCpu,
+            4 => VoiceEngine.TinyAsrOnly,
+            5 => VoiceEngine.TinyAsrOnlyLowCpu,
+            _ => VoiceEngine.Vosk
+        };
+        settings = settings with
+        {
+            SpeechEngine = engine,
+            UseDedicatedWake = engine == VoiceEngine.Vosk ? WakeModePicker.SelectedIndex == 0 : settings.UseDedicatedWake
+        };
+        UpdateSpeechHint();
         SaveSettings();
         if (VoiceEnabled.IsChecked == true)
             await RestartVoiceAsync();
@@ -515,7 +560,7 @@ public partial class MainWindow : Window
         ApplyWakePhrases();
         WakePhrasesStatus.Text = SaveSettings() ? "Обращения сохранены." :
             "Обращения применены, но сохранить настройки не удалось.";
-        if (settings.UseDedicatedWake && VoiceEnabled.IsChecked == true)
+        if ((settings.SpeechEngine != VoiceEngine.Vosk || settings.UseDedicatedWake) && VoiceEnabled.IsChecked == true)
             await RestartVoiceAsync();
     }
 
@@ -723,8 +768,15 @@ public partial class MainWindow : Window
         MusicPlayer.Visibility = !settingsOpen && musicVisible ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private void ScheduleSettingsSave()
+    {
+        settingsSaveTimer.Stop();
+        settingsSaveTimer.Start();
+    }
+
     private bool SaveSettings()
     {
+        settingsSaveTimer.Stop();
         try
         {
             settings = settings with { Opacity = OverlayOpacity.Value, AvatarOpacity = AvatarOpacity.Value,
@@ -879,9 +931,8 @@ public partial class MainWindow : Window
     private async Task RestartVoiceAsync()
     {
         int generation = ++voiceGeneration;
-        voice?.Dispose();
-        voice = null;
         StopListening();
+        commandRecognizer = null;
         if (VoiceEnabled.IsChecked != true)
         {
             VoiceStatus.Text = "Микрофон выключен.";
@@ -890,17 +941,46 @@ public partial class MainWindow : Window
                 settings = settings with { VoiceEnabled = false };
                 SaveSettings();
             }
-            return;
         }
+        await voiceRestartGate.WaitAsync();
+        try
+        {
+            if (generation != voiceGeneration)
+                return;
+            if (voice is { } previous)
+            {
+                voice = null;
+                await Task.Run(previous.Dispose);
+                if (generation != voiceGeneration)
+                    return;
+            }
+            if (VoiceEnabled.IsChecked == true)
+                await StartVoiceAsync(generation);
+        }
+        catch (Exception error)
+        {
+            ReportVoiceError(generation, error);
+        }
+        finally
+        {
+            voiceRestartGate.Release();
+        }
+    }
+
+    private async Task StartVoiceAsync(int generation)
+    {
         if (VoiceMicrophonePicker.SelectedItem is not VoiceMicrophone { DeviceNumber: int deviceNumber })
         {
             VoiceStatus.Text = "Выбранный микрофон недоступен. Подключи его, нажми «Обновить» или выбери другой.";
             return;
         }
-        if (VoiceInput.FindModel() is not { } model)
+        bool useVosk = settings.SpeechEngine == VoiceEngine.Vosk;
+        if ((useVosk ? VoiceInput.FindModel() : TinyAsr.FindModel()) is not { } model)
         {
             VoiceEnabled.IsChecked = false;
-            VoiceStatus.Text = "Русская модель Vosk не найдена. Помести vosk-model-small-ru-0.22 в папку models.";
+            VoiceStatus.Text = useVosk
+                ? "Русская модель Vosk не найдена. Помести vosk-model-small-ru-0.22 в папку models."
+                : "Файлы TinyASR недоступны. Выбери Vosk или восстанови комплект TinyASR.";
             return;
         }
 
@@ -908,12 +988,12 @@ public partial class MainWindow : Window
         VoiceInput? input = null;
         try
         {
-            string[]? wakePhrases = settings.UseDedicatedWake ? activeWakePhrases : null;
-            var whisper = WhisperCommandRecognizer.Find();
-            input = await VoiceInput.CreateAsync(model, deviceNumber, wakePhrases, whisper is not null);
+            string[]? wakePhrases = !useVosk || settings.UseDedicatedWake ? activeWakePhrases : null;
+            var whisper = WhisperCommandRecognizer.Find(settings.SpeechEngine);
+            input = await VoiceInput.CreateAsync(model, deviceNumber, wakePhrases, whisper is not null, settings.SpeechEngine);
             if (generation != voiceGeneration)
             {
-                input.Dispose();
+                await Task.Run(input.Dispose);
                 return;
             }
             commandRecognizer = whisper;
@@ -929,11 +1009,12 @@ public partial class MainWindow : Window
             settings = settings with { VoiceEnabled = true };
             SaveSettings();
             string wakeMode = input.DedicatedWakeActive ? "Жду голосового обращения." : "Распознаю всю речь.";
-            if (wakePhrases is not null && !input.DedicatedWakeActive)
+            if (useVosk && wakePhrases is not null && !input.DedicatedWakeActive)
                 wakeMode = "Обращения недоступны для отдельного распознавания. Распознаю всю речь.";
             else if (input.UnsupportedWakePhrases.Length > 0)
                 wakeMode += $" В словаре Vosk нет: {string.Join(", ", input.UnsupportedWakePhrases)}.";
-            VoiceStatus.Text = $"{wakeMode} Команды распознаёт {(commandRecognizer is null ? "Vosk" : "Whisper large-v3-turbo")}.";
+            VoiceStatus.Text = $"{input.EngineName} · {wakeMode}" +
+                (commandRecognizer is null ? "" : " Сложные команды уточняет Whisper.");
         }
         catch (Exception error)
         {
@@ -1055,10 +1136,10 @@ public partial class MainWindow : Window
             return;
         }
         RequestWindow target = request;
-        string voskText = text;
+        string initialText = text;
         bool verifyWake = voice?.DedicatedWakeActive != true && wakeUtterance && !wake;
         StopListening();
-        if (!verifyWake && CanUseVoskImmediately(text, alternatives, greeting))
+        if (!verifyWake && CanUseTranscriptImmediately(text, alternatives, greeting))
         {
             await SubmitWithTimingAsync(target, text, timing);
             return;
@@ -1122,7 +1203,7 @@ public partial class MainWindow : Window
                     ArmListening();
                     return;
                 }
-                VoiceStatus.Text = "Whisper не обработал команду. Использован результат Vosk.";
+                VoiceStatus.Text = "Whisper не обработал команду. Использую первую расшифровку.";
             }
             catch (OperationCanceledException)
             {
@@ -1151,7 +1232,7 @@ public partial class MainWindow : Window
             {
                 var installed = await Task.Run(SteamGames.ListInstalled);
                 var originalSequence = FindCommandSequence(text)?.Command;
-                var candidates = alternatives.Prepend(voskText).Select(CommandText.CleanTranscript).Select(WithoutVoiceWake)
+                var candidates = alternatives.Prepend(initialText).Select(CommandText.CleanTranscript).Select(WithoutVoiceWake)
                     .Where(candidate => FindCommandSequence(candidate)?.Command == originalSequence);
                 text = SteamGames.PreferInstalledTranscript(installed, text, candidates, settings.SteamGameAliases);
             }
@@ -1162,7 +1243,7 @@ public partial class MainWindow : Window
         }
         else if (SpokenCommandQueue.Split(text).Length == 1)
         {
-            var candidates = alternatives.Prepend(voskText).Select(CommandText.CleanTranscript).Select(WithoutVoiceWake).ToArray();
+            var candidates = alternatives.Prepend(initialText).Select(CommandText.CleanTranscript).Select(WithoutVoiceWake).ToArray();
             text = PreferMusicTrackTranscript(PreferMusicCategoryTranscript(text, candidates), candidates);
         }
         if (request == target)
@@ -2048,8 +2129,8 @@ public partial class MainWindow : Window
         }), handledEventsToo: true);
         var title = new TextBlock { Text = destination.Host, MaxWidth = 125, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center };
-        var close = new Button { Content = "×", Background = System.Windows.Media.Brushes.Transparent,
-            Padding = new Thickness(5, 1, 5, 1), Margin = new Thickness(6, 0, 0, 0), ToolTip = "Закрыть вкладку" };
+        var close = new Button { Style = (Style)FindResource("NikaCloseButton"), Background = System.Windows.Media.Brushes.Transparent,
+            Width = 22, Height = 22, Margin = new Thickness(6, 0, 0, 0), ToolTip = "Закрыть вкладку" };
         AutomationProperties.SetName(close, "Закрыть вкладку");
         var header = new StackPanel { Orientation = Orientation.Horizontal };
         header.Children.Add(title);
@@ -2217,7 +2298,7 @@ public partial class MainWindow : Window
         qwenPreparation?.Cancel();
         nikaVoice.Dispose();
         adminSession.Dispose();
-        musicSaveTimer.Stop();
+        settingsSaveTimer.Stop();
         MusicPlayer.Dispose();
         SaveSettings();
         if (source is { IsDisposed: false })

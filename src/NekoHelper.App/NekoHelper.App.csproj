@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <ApplicationIcon>Assets/nika-avatar.ico</ApplicationIcon>
-    <Version>0.5.9</Version>
+    <Version>0.6.0</Version>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <UseWPF>true</UseWPF>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -25,6 +25,13 @@
     <Using Remove="System.Drawing" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="AsrBenchmark" />
+    <InternalsVisibleTo Include="OverlayChecks" />
+    <None Include="../../.tools/tinyasr/tinyasr.dll" Condition="Exists('../../.tools/tinyasr/tinyasr.dll')"
+          Link="tinyasr.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="../../.tools/tinyasr/en-ru-uk.tzf;../../.tools/tinyasr/silero_vad.onnx;../../.tools/tinyasr/source/LICENSE"
+          Condition="Exists('../../.tools/tinyasr/tinyasr.dll') and Exists('../../.tools/tinyasr/en-ru-uk.tzf') and Exists('../../.tools/tinyasr/silero_vad.onnx')"
+          Link="models/tinyasr/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Update="VoiceProfiles/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="../../scripts/render-qwen-voice.py" Link="scripts/render-qwen-voice.py"
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

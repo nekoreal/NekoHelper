@@ -171,7 +171,7 @@ public partial class MainWindow
             RecordingMicrophoneLevel = (int)RecordingMicrophoneLevel.Value,
             RecordingAppLevel = (int)RecordingAppLevel.Value
         };
-        ScheduleRecordingSettingsSave();
+        ScheduleSettingsSave();
     }
 
     private void RecordingAppLevelChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -185,13 +185,7 @@ public partial class MainWindow
         else
             levels[app.Name] = app.Level;
         settings = settings with { RecordingAppLevels = levels };
-        ScheduleRecordingSettingsSave();
-    }
-
-    private void ScheduleRecordingSettingsSave()
-    {
-        musicSaveTimer.Stop();
-        musicSaveTimer.Start();
+        ScheduleSettingsSave();
     }
 
     private void EnableAllRecordingApps(object sender, RoutedEventArgs e) => SetRecordingApps(true);
@@ -243,7 +237,7 @@ public partial class MainWindow
         if (!IsLoaded)
             return;
         settings = settings with { RecordingCodec = SelectedRecordingCodec.Encoder };
-        ScheduleRecordingSettingsSave();
+        ScheduleSettingsSave();
     }
 
     private int SelectedFrameRate => RecordingFrameRate.SelectedItem is 60 ? 60 : 30;
@@ -253,7 +247,7 @@ public partial class MainWindow
         if (!IsLoaded)
             return;
         settings = settings with { RecordingFramesPerSecond = SelectedFrameRate };
-        ScheduleRecordingSettingsSave();
+        ScheduleSettingsSave();
     }
 
     private void RecordingSeparateAudioChanged(object sender, RoutedEventArgs e)
@@ -270,7 +264,7 @@ public partial class MainWindow
         if (!IsLoaded)
             return;
         settings = settings with { CaptureRecordingCursor = RecordingCursor.IsChecked == true };
-        ScheduleRecordingSettingsSave();
+        ScheduleSettingsSave();
     }
 
     private void RecordingQualityChanged(object sender, SelectionChangedEventArgs e)

@@ -72,6 +72,7 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
         if (notice is null || notice.Dismissed)
             return;
         notice.Heading.Text = succeeded ? "Трек скачан" : "Не удалось скачать трек";
+        notice.Progress.IsIndeterminate = false;
         notice.Progress.Visibility = Visibility.Collapsed;
         SetColor(notice.Card, succeeded ? NoticeColor.Green : NoticeColor.Red);
         notice.Seconds = succeeded ? 4 : 7;
@@ -84,7 +85,7 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
     {
         var close = new Button
         {
-            Content = "×", Padding = new Thickness(6, 0, 6, 2), MinHeight = 24,
+            Style = (Style)overlayOpacity.FindResource("NikaCloseButton"),
             Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Top,
             Visibility = Visibility.Hidden, ToolTip = "Закрыть уведомление"
         };
@@ -94,12 +95,14 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
         {
             Text = text, FontSize = 14, FontWeight = FontWeights.SemiBold,
             Foreground = Brushes.WhiteSmoke, TextWrapping = TextWrapping.Wrap,
-            MaxHeight = 90, TextTrimming = TextTrimming.CharacterEllipsis
+            MaxHeight = 90, TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 3, 0, 3)
         };
         var progress = new ProgressBar
         {
+            Style = (Style)overlayOpacity.FindResource("NikaNoticeProgress"),
             Height = 5, Margin = new Thickness(0, 9, 0, 1), Foreground = new SolidColorBrush(Color.FromRgb(157, 176, 206)),
-            Background = new SolidColorBrush(Color.FromRgb(64, 68, 79)), IsIndeterminate = downloading,
+            Background = new SolidColorBrush(Color.FromRgb(75, 79, 91)), IsIndeterminate = downloading,
             Visibility = downloading ? Visibility.Visible : Visibility.Collapsed
         };
         var content = new StackPanel();
@@ -117,8 +120,9 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
         layout.Children.Add(content);
         var card = new Border
         {
-            Child = layout, CornerRadius = new CornerRadius(11), BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 7, 0, 0), Padding = new Thickness(12, 9, 9, 9)
+            Child = layout, CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(14, 10, 10, 10),
+            UseLayoutRounding = true
         };
         SetColor(card, color);
         if (opacityPercent is int opacity)
@@ -130,7 +134,8 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
         close.Click += (_, _) => Dismiss(notice);
         if (action is not null)
         {
-            var button = new Button { Content = actionLabel, HorizontalAlignment = HorizontalAlignment.Left,
+            var button = new Button { Content = actionLabel, Style = (Style)overlayOpacity.FindResource("NikaPopupButton"),
+                HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0, 8, 0, 0) };
             button.Click += (_, _) =>
             {
@@ -160,6 +165,8 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
     {
         while (cards.Children.Count < 2 && pending.TryDequeue(out var notice))
         {
+            if (notice.Dismissed)
+                continue;
             cards.Children.Add(notice.Card);
             StartTimer(notice);
         }
@@ -197,11 +204,14 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
     {
         if (notice.Dismissed || notice.Card.IsMouseOver || notice.Seconds is not int seconds)
             return;
-        notice.Timer?.Stop();
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
-        notice.Timer = timer;
-        timer.Tick += (_, _) => Dismiss(notice);
-        timer.Start();
+        if (notice.Timer is null)
+        {
+            notice.Timer = new DispatcherTimer();
+            notice.Timer.Tick += (_, _) => Dismiss(notice);
+        }
+        notice.Timer.Stop();
+        notice.Timer.Interval = TimeSpan.FromSeconds(seconds);
+        notice.Timer.Start();
     }
 
     internal void Dismiss(Notice notice)
@@ -247,6 +257,7 @@ internal sealed class OverlayNotifications(Slider overlayOpacity) : IDisposable
             {
                 notice.Dismissed = true;
                 notice.Timer?.Stop();
+                notice.Progress.IsIndeterminate = false;
             }
         }
         foreach (var notice in pending)

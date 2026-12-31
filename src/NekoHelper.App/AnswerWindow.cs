@@ -40,10 +40,12 @@ internal sealed class AnswerWindow : Window
         Background = Brushes.Transparent;
         Foreground = Brushes.WhiteSmoke;
         FontFamily = new FontFamily("Segoe UI");
-        Resources[typeof(Button)] = CreateButtonStyle();
+        if (TryFindResource("NikaPopupButton") is Style popupButton)
+            Resources[typeof(Button)] = popupButton;
         var panel = new DockPanel { Margin = new Thickness(14) };
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var close = new Button { Content = "×", Width = 32, ToolTip = compact || openResults is null ? "Закрыть" : "Закрыть и остановить чтение" };
+        var close = new Button { ToolTip = compact || openResults is null ? "Закрыть" : "Закрыть и остановить чтение" };
+        close.SetResourceReference(StyleProperty, "NikaCloseButton");
         close.Click += (_, _) => Close();
         DockPanel.SetDock(close, Dock.Right);
         header.Children.Add(close);
@@ -181,7 +183,8 @@ internal sealed class AnswerWindow : Window
         photoViewer = viewer;
         viewer.Closed += (_, _) => photoViewer = null;
         viewer.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) viewer.Close(); };
-        viewer.Resources[typeof(Button)] = CreateButtonStyle();
+        if (TryFindResource("NikaPopupButton") is Style popupButton)
+            viewer.Resources[typeof(Button)] = popupButton;
         var image = new Image { Source = source, Stretch = Stretch.Fill, IsHitTestVisible = false };
         var viewport = new Canvas { ClipToBounds = true, Background = Brushes.Transparent };
         viewport.Children.Add(image);
@@ -222,7 +225,10 @@ internal sealed class AnswerWindow : Window
         AddButton("−", () => UpdateZoom(0.8, Center())).ToolTip = "Уменьшить";
         controls.Children.Add(percent);
         AddButton("+", () => UpdateZoom(1.25, Center())).ToolTip = "Увеличить";
-        AddButton("×", viewer.Close).ToolTip = "Закрыть фото";
+        var close = AddButton("", viewer.Close);
+        close.ToolTip = "Закрыть фото";
+        close.MinWidth = 0;
+        close.SetResourceReference(StyleProperty, "NikaCloseButton");
         viewport.SizeChanged += (_, _) => PositionPhoto();
         if (Uri.TryCreate(original, UriKind.Absolute, out var url) && url.Scheme == "https")
         {
@@ -311,31 +317,6 @@ internal sealed class AnswerWindow : Window
         catch (System.Runtime.InteropServices.COMException)
         {
         }
-    }
-
-    private static Style CreateButtonStyle()
-    {
-        const string markup = """
-            <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="Button">
-              <Setter Property="Background" Value="#414248" />
-              <Setter Property="Foreground" Value="#F4F4F5" />
-              <Setter Property="Padding" Value="10,5" />
-              <Setter Property="Template">
-                <Setter.Value>
-                  <ControlTemplate TargetType="Button">
-                    <Border x:Name="Surface" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                            Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
-                      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    </Border>
-                    <ControlTemplate.Triggers>
-                      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#555761"/></Trigger>
-                    </ControlTemplate.Triggers>
-                  </ControlTemplate>
-                </Setter.Value>
-              </Setter>
-            </Style>
-            """;
-        return (Style)System.Windows.Markup.XamlReader.Parse(markup);
     }
 
     public bool HasCloseTimer => timer.IsEnabled;

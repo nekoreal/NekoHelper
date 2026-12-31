@@ -10,9 +10,13 @@ namespace NekoHelper.App;
 
 internal sealed record VoiceMicrophone(string Id, string Label, int? DeviceNumber);
 
+// Values are persisted in overlay.json.
+internal enum VoiceEngine { Vosk = 0, TinyAsr = 1, TinyAsrLowCpu = 2, TinyAsrOnly = 3, TinyAsrOnlyLowCpu = 4 }
+
 internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? wakePhrases, bool captureCommandAudio) : IDisposable
 {
-    private readonly Model model = new(modelPath);
+    private Model? model;
+    private TinyAsr? tiny;
     private VoskRecognizer? recognizer;
     private VoskRecognizer? wakeRecognizer;
     private bool commandListening;
@@ -42,9 +46,10 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
     private bool disposed;
     private long ignoreAudioUntil;
     private string lastPartial = string.Empty;
-    private readonly AudioHistory utterance = new(32000 * 10);
+    private readonly AudioHistory? utterance = captureCommandAudio ? new(32000 * 10) : null;
     public volatile bool CollectCommandTiming = true;
-    private TimeSpan voskTime;
+    private TimeSpan recognitionTime;
+    public string EngineName => tiny is null ? "Vosk" : "TinyASR";
     private long lastPartialAt;
     public event Action<string, bool, IReadOnlyList<string>, byte[]?, VoiceCommandTiming?>? Transcript;
     public event Action<Exception>? Failed;
@@ -84,13 +89,20 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
 
     // Both loading the acoustic model and constructing the decoder can take a while.
     // Do both on the same worker, before the UI subscribes and starts the microphone.
-    public static Task<VoiceInput> CreateAsync(string modelPath, int deviceNumber, string[]? wakePhrases, bool captureCommandAudio) =>
+    public static Task<VoiceInput> CreateAsync(string modelPath, int deviceNumber, string[]? wakePhrases, bool captureCommandAudio,
+        VoiceEngine engine = VoiceEngine.Vosk) =>
         Task.Run(() =>
         {
             var input = new VoiceInput(modelPath, deviceNumber, wakePhrases, captureCommandAudio);
             try
             {
-                input.InitializeRecognizer();
+                if (engine is VoiceEngine.TinyAsr or VoiceEngine.TinyAsrLowCpu or VoiceEngine.TinyAsrOnly or VoiceEngine.TinyAsrOnlyLowCpu)
+                    input.tiny = new TinyAsr(modelPath, engine is VoiceEngine.TinyAsrLowCpu or VoiceEngine.TinyAsrOnlyLowCpu, wakePhrases);
+                else
+                {
+                    input.model = new Model(modelPath);
+                    input.InitializeRecognizer();
+                }
                 return input;
             }
             catch
@@ -119,7 +131,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
                     .Concat(IdleControls.Where(IsInVocabulary)).Append("[unk]").Distinct();
                 string json = JsonSerializer.Serialize(grammar, GrammarJson);
                 // Vosk 0.3.38's managed grammar constructor uses ANSI on Windows.
-                var handle = CreateWakeRecognizer(ModelHandle(model), 16000, json);
+                var handle = CreateWakeRecognizer(ModelHandle(model!), 16000, json);
                 if (handle != IntPtr.Zero)
                     wakeRecognizer = WrapRecognizer(handle);
             }
@@ -134,8 +146,16 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         {
             lock (gate)
             {
-                if (disposed || Environment.TickCount64 < ignoreAudioUntil || e.BytesRecorded <= 0 || e.BytesRecorded > e.Buffer.Length || (e.BytesRecorded & 1) != 0)
+                if (disposed || e.BytesRecorded <= 0 || e.BytesRecorded > e.Buffer.Length || (e.BytesRecorded & 1) != 0)
                     return;
+                // Reset on the audio thread, once, after the last playback interval.
+                long until = Volatile.Read(ref ignoreAudioUntil);
+                if (until != 0)
+                {
+                    if (Environment.TickCount64 < until || Interlocked.CompareExchange(ref ignoreAudioUntil, 0, until) != until)
+                        return;
+                    ResetAudio();
+                }
                 ProcessAudio(e.Buffer, e.BytesRecorded);
             }
         }
@@ -146,7 +166,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
     }
 
     private bool IsInVocabulary(string phrase) =>
-        phrase.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(word => FindModelWord(ModelHandle(model), word) >= 0);
+        phrase.Split(' ', StringSplitOptions.RemoveEmptyEntries).All(word => FindModelWord(ModelHandle(model!), word) >= 0);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "handle")]
     private static extern ref HandleRef ModelHandle(Model model);
@@ -183,13 +203,13 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
     {
         if (recognizer is null)
         {
-            recognizer = new VoskRecognizer(model, 16000);
+            recognizer = new VoskRecognizer(model!, 16000);
             recognizer.SetMaxAlternatives(3);
         }
         return recognizer;
     }
 
-    private void ProcessAudio(byte[] buffer, int length)
+    internal void ProcessAudio(byte[] buffer, int length)
     {
         if (wakeRecognizer is null)
         {
@@ -197,7 +217,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
             return;
         }
 
-        bool listen = Volatile.Read(ref commandListening) || Environment.TickCount64 < wakeListenUntil;
+        bool listen = Volatile.Read(ref commandListening) || Environment.TickCount64 < Volatile.Read(ref wakeListenUntil);
         if (processingCommands != listen)
         {
             processingCommands = listen;
@@ -222,7 +242,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         string wake = unknown < 0 ? text : text[..unknown];
         if (stable && CommandText.TryStripConfiguredWake(wake, wakePhrases!, out string rest) && rest.Length == 0)
         {
-            wakeListenUntil = Environment.TickCount64 + 8000;
+            Volatile.Write(ref wakeListenUntil, Environment.TickCount64 + 8000);
             processingCommands = true;
             EnsureCommandRecognizer().Reset();
             wakeRecognizer.Reset();
@@ -240,13 +260,9 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         wakeBuffer.Clear();
     }
 
-    private void ProcessCommandAudio(byte[] buffer, int length)
+    private (string Text, bool Final, string[] Alternatives) DecodeVosk(byte[] buffer, int length)
     {
         var recognizer = EnsureCommandRecognizer();
-        if (captureCommandAudio && Transcript is not null)
-            utterance.Append(buffer, length);
-        bool collectTiming = CollectCommandTiming;
-        long started = collectTiming ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         bool final = Decode(recognizer, buffer, length);
         using var result = JsonDocument.Parse(final ? recognizer.Result() : recognizer.PartialResult());
         string[] alternatives = final && result.RootElement.TryGetProperty("alternatives", out var variants)
@@ -254,11 +270,25 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
             : [];
         string text = alternatives.FirstOrDefault() ??
             (result.RootElement.TryGetProperty(final ? "text" : "partial", out var field) ? field.GetString() : null) ?? string.Empty;
+        return (text, final, alternatives);
+    }
+
+    private void ProcessCommandAudio(byte[] buffer, int length)
+    {
+        if (Transcript is not null)
+            utterance?.Append(buffer, length);
+        bool collectTiming = CollectCommandTiming;
+        long started = collectTiming ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+        (string text, bool final, string[] alternatives) = tiny is null
+            ? DecodeVosk(buffer, length)
+            : tiny.Push(buffer.AsSpan(0, length)) is { } update
+                ? (update.Text, update.Final, Array.Empty<string>())
+                : (lastPartial, false, Array.Empty<string>());
         if (collectTiming)
-            voskTime += System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            recognitionTime += System.Diagnostics.Stopwatch.GetElapsedTime(started);
         else
         {
-            voskTime = TimeSpan.Zero;
+            recognitionTime = TimeSpan.Zero;
             lastPartialAt = 0;
         }
         if (final || text != lastPartial)
@@ -268,15 +298,15 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
             byte[]? audio = null;
             if (final)
             {
-                if (heardSpeech && captureCommandAudio)
-                    audio = utterance.Copy();
-                utterance.Clear();
+                if (heardSpeech)
+                    audio = utterance?.Copy();
+                utterance?.Clear();
             }
-            var timing = final && collectTiming ? new VoiceCommandTiming(voskTime, lastPartialAt == 0 ? null :
-                System.Diagnostics.Stopwatch.GetElapsedTime(lastPartialAt)) : null;
+            var timing = final && collectTiming ? new VoiceCommandTiming(recognitionTime, lastPartialAt == 0 ? null :
+                System.Diagnostics.Stopwatch.GetElapsedTime(lastPartialAt), Engine: EngineName) : null;
             if (final)
             {
-                voskTime = TimeSpan.Zero;
+                recognitionTime = TimeSpan.Zero;
                 lastPartialAt = 0;
             }
             else if (collectTiming && text.Length > 0)
@@ -285,13 +315,14 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         }
     }
 
-    private void ResetAudio()
+    internal void ResetAudio()
     {
+        tiny?.Reset();
         recognizer?.Reset();
         wakeRecognizer?.Reset();
-        utterance.Clear();
+        utterance?.Clear();
         lastPartial = string.Empty;
-        voskTime = TimeSpan.Zero;
+        recognitionTime = TimeSpan.Zero;
         lastPartialAt = 0;
         wakeBuffer.Clear();
         previousWakePartial = null;
@@ -300,20 +331,11 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
     public void EndCommandListening()
     {
         Volatile.Write(ref commandListening, false);
-        lock (gate)
-            wakeListenUntil = 0;
+        Volatile.Write(ref wakeListenUntil, 0);
     }
 
-    public void IgnorePlayback(TimeSpan duration)
-    {
-        lock (gate)
-        {
-            if (disposed)
-                return;
-            ignoreAudioUntil = Environment.TickCount64 + (long)duration.TotalMilliseconds;
-            ResetAudio();
-        }
-    }
+    public void IgnorePlayback(TimeSpan duration) =>
+        Volatile.Write(ref ignoreAudioUntil, Environment.TickCount64 + (long)duration.TotalMilliseconds);
 
     public void Dispose()
     {
@@ -323,12 +345,13 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
                 return;
             disposed = true;
             wakeBuffer.Clear();
-            utterance.Clear();
+            utterance?.Clear();
         }
         microphone.Dispose();
         recognizer?.Dispose();
         wakeRecognizer?.Dispose();
-        model.Dispose();
+        model?.Dispose();
+        tiny?.Dispose();
     }
 
     private sealed class AudioHistory(int capacity)
