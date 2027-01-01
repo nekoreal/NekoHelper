@@ -9,6 +9,7 @@
         Foreground="#E1E1E4" Topmost="True"
         FontFamily="Segoe UI" FontSize="15">
   <Window.Resources>
+    <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
     <Style TargetType="Button">
       <Setter Property="Background" Value="#404249" />
       <Setter Property="Foreground" Value="#E8E9EC" />
@@ -598,6 +599,29 @@
                         Checked="ChangeVoiceEnabled" Unchecked="ChangeVoiceEnabled" />
               <TextBlock x:Name="VoiceStatus" Text="Микрофон выключен." Foreground="#BCBEC5"
                          TextWrapping="Wrap" Margin="0,10,0,0" />
+              <Border Background="#28292F" CornerRadius="10" Padding="12,9" Margin="0,10,0,0">
+                <StackPanel>
+                  <DockPanel>
+                    <TextBlock x:Name="VoiceBoostLabel" DockPanel.Dock="Right" Foreground="#C5D2E8" VerticalAlignment="Center" />
+                    <Label Content="Усиление тихой речи" Target="{Binding ElementName=VoiceBoost}" Padding="0"
+                           Foreground="#E1E1E4" />
+                  </DockPanel>
+                  <Slider x:Name="VoiceBoost" Minimum="0" Maximum="30" TickFrequency="1" SmallChange="1"
+                          LargeChange="3" IsSnapToTickEnabled="True" ValueChanged="ChangeVoiceBoost"
+                          AutomationProperties.Name="Предел усиления тихой речи, децибелы" Margin="0,3" />
+                  <TextBlock x:Name="VoiceBoostHint" TextWrapping="Wrap" Foreground="#BCBEC5" FontSize="13" />
+                  <DockPanel x:Name="VoiceLevelPanel" Margin="0,8,0,0" IsVisibleChanged="VoiceLevelVisibilityChanged"
+                             Visibility="{Binding IsChecked, ElementName=VoiceEnabled, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="Вход" Foreground="#CCCFD9" FontSize="13" Margin="0,0,10,0" />
+                    <TextBlock x:Name="VoiceLevelText" DockPanel.Dock="Right" Foreground="#CCCFD9" FontSize="13"
+                               Width="72" TextAlignment="Right" />
+                    <ProgressBar x:Name="VoiceLevel" Minimum="-80" Maximum="0" Value="-80" Height="6"
+                                 Style="{StaticResource NikaNoticeProgress}" Foreground="#A5B9DA" Background="#464952"
+                                 ToolTip="Уровень микрофона до усиления. Скажи «Ника» и посмотри, двигается ли шкала."
+                                 AutomationProperties.Name="Уровень микрофона до усиления" />
+                  </DockPanel>
+                </StackPanel>
+              </Border>
               <Label Content="Распознавание речи" Target="{Binding ElementName=WakeModePicker}" Foreground="#E1E1E4" Margin="0,8,0,0" />
               <ComboBox x:Name="WakeModePicker" SelectionChanged="ChangeWakeMode">
                 <ComboBoxItem Content="Vosk · сначала обращение, затем команда" />

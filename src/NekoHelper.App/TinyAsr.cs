@@ -148,6 +148,34 @@ internal sealed class TinyAsr : IDisposable
         }
     }
 
+    // Called on the same audio thread as Push, only for a missed short reply.
+    // The full-context decoder shares the loaded model and never writes an audio file.
+    internal unsafe string ReadClip(ReadOnlySpan<float> pcm)
+    {
+        ObjectDisposedException.ThrowIf(model == 0, this);
+        nint file = tinyasr_file_new(model, "ru", 0, error, (nuint)error.Length);
+        if (file == 0)
+            return "";
+        try
+        {
+            fixed (float* data = pcm)
+                tinyasr_file_push(file, data, (nuint)pcm.Length);
+            tinyasr_file_finish(file);
+            var result = new StringBuilder();
+            for (nint words = tinyasr_file_next(file); words != 0; words = tinyasr_file_next(file))
+            {
+                var json = MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)words);
+                using var document = JsonDocument.Parse(json.ToArray());
+                Append(result, document.RootElement);
+            }
+            return result.ToString();
+        }
+        finally
+        {
+            tinyasr_file_free(file);
+        }
+    }
+
     public void Dispose()
     {
         if (session != 0)
@@ -161,6 +189,17 @@ internal sealed class TinyAsr : IDisposable
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory | DllImportSearchPath.System32)]
     private static extern uint tinyasr_version();
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern nint tinyasr_file_new(nint model, [MarshalAs(UnmanagedType.LPUTF8Str)] string language,
+        uint beam, [Out] byte[] error, nuint length);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern unsafe void tinyasr_file_push(nint file, float* pcm, nuint samples);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void tinyasr_file_finish(nint file);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern nint tinyasr_file_next(nint file);
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern void tinyasr_file_free(nint file);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern nint tinyasr_load_file([MarshalAs(UnmanagedType.LPUTF8Str)] string speech,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string vad, [Out] byte[] error, nuint length);

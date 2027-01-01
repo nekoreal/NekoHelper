@@ -39,7 +39,8 @@ internal readonly record struct MusicCommand(MusicAction Action, string Argument
         foreach (string prefix in new[] { "включи песню ", "включи музыку ", "включи трек ", "поставь трек ", "поставь песню " })
             if (CommandText.TryPhrase(input, prefix, out string track))
                 return new(MusicAction.Track, track.Trim(' ', '«', '»', '"'));
-        foreach (string prefix in new[] { "громкость музыки ", "громкость плеера ", "поставь громкость музыки на " })
+        foreach (string prefix in new[] { "громкость музыки", "громкость плеера", "поставь громкость музыки",
+                     "установи громкость музыки", "сделай громкость музыки" })
         {
             if (CommandText.TryPhrase(input, prefix, out string volume))
                 return new(MusicAction.Volume, volume.ToLowerInvariant());
@@ -51,33 +52,26 @@ internal readonly record struct MusicCommand(MusicAction Action, string Argument
     {
         if (Parse(input) is { Action: MusicAction.Volume } command)
             input = command.Argument;
-        if (CommandText.TryPhrase(input, "на", out string rest))
-            input = rest;
         return ReadPercent(input);
     }
 
     public static int? ReadPercent(string input)
     {
-        string text = input.Trim().TrimEnd('.', ',', '!', '?', '…', ';', ':')
-            .TrimEnd().TrimEnd('%').TrimEnd().ToLowerInvariant();
+        // Keep signs and decimal separators. "−5" and "2,5" must not become 5 and 25.
+        string text = input.ToLowerInvariant().Trim().TrimEnd('.', ',', '!', '?', '…', ';', ':').TrimEnd();
+        const string courtesy = " пожалуйста";
+        if (text.EndsWith(courtesy, StringComparison.Ordinal))
+            text = text[..^courtesy.Length].TrimEnd(' ', ',');
+        if (text.EndsWith('%'))
+            text = text[..^1].TrimEnd();
         string[] words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (words.LastOrDefault() is "процентов" or "процента" or "процент")
-            words = words[..^1];
-        if (words.Length == 1 && int.TryParse(words[0], out int value) && value is >= 0 and <= 100)
-            return value;
-        string[] numbers = ["ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять",
-            "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать", "пятнадцать", "шестнадцать",
-            "семнадцать", "восемнадцать", "девятнадцать"];
-        string[] tens = ["", "", "двадцать", "тридцать", "сорок", "пятьдесят", "шестьдесят", "семьдесят", "восемьдесят", "девяносто"];
-        if (words is ["сто"])
-            return 100;
-        if (words.Length is 0 or > 2)
+        int start = 0, end = words.Length;
+        if (start < end && words[start] is "процентов" or "процента" or "процент") start++;
+        if (start < end && words[start] is "на" or "до" or "в") start++;
+        if (start < end && words[end - 1] is "процентов" or "процента" or "процент" or "проц") end--;
+        if (end - start is < 1 or > 3)
             return null;
-        int small = Array.IndexOf(numbers, words[0]);
-        if (words.Length == 1 && small >= 0)
-            return small;
-        int ten = Array.IndexOf(tens, words[0]);
-        int unit = words.Length == 2 ? Array.IndexOf(numbers, words[1]) : 0;
-        return ten >= 2 && unit is >= 0 and < 10 ? ten * 10 + unit : null;
+        int? value = SpokenNumber.Read(string.Join(" ", words, start, end - start), allowDigits: true);
+        return value is >= 0 and <= 100 ? value : null;
     }
 }

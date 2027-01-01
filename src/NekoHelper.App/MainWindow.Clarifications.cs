@@ -39,11 +39,18 @@ public partial class MainWindow
 
             StopListening();
             SetAvatarListening(voice is not null);
-            voice?.SetCommandListening(true);
-            try { volume = await target.AskVolumeAsync(); }
+            var inputDevice = voice;
+            inputDevice?.SetCommandListening(true);
+            var pending = target.AskVolumeAsync();
+            inputDevice?.SetNumberReply(number => Dispatcher.InvokeAsync(() =>
+            {
+                if (!pending.IsCompleted && voice == inputDevice && request == target)
+                    target.SubmitVolumeReply(number);
+            }));
+            try { volume = await pending; }
             finally
             {
-                voice?.EndCommandListening();
+                inputDevice?.EndCommandListening();
                 SetAvatarListening(false);
             }
             if (volume is null)

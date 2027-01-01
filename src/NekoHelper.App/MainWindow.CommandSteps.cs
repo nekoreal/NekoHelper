@@ -639,7 +639,10 @@ public partial class MainWindow
         if (CommandText.TryPhrase(input, "сохрани мгновенный повтор", out argument) ||
             CommandText.TryPhrase(input, "сохрани повтор", out argument) ||
             CommandText.TryPhrase(input, "сохранить мгновенный повтор", out argument) ||
-            CommandText.TryPhrase(input, "сохранить повтор", out argument))
+            CommandText.TryPhrase(input, "сохранить повтор", out argument) ||
+            ((CommandText.TryPhrase(input, "сохрани последние", out argument) ||
+              CommandText.TryPhrase(input, "сохрани последнюю", out argument)) &&
+             InstantReplay.ParseDuration(argument) is > 0))
         {
             kind = StepKind.SaveReplay;
             return true;

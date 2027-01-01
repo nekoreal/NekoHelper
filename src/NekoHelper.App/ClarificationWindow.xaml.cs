@@ -83,11 +83,12 @@ public partial class ClarificationWindow : Window
             key = key.Replace(word, "", StringComparison.Ordinal);
         return key switch
         {
-            "1" or "один" or "первый" or "первую" or "первая" => 0,
-            "2" or "два" or "второй" or "вторую" or "вторая" => 1,
-            "3" or "три" or "третий" or "третью" or "третья" => 2,
-            "4" or "четыре" or "четвертый" or "четвертую" or "четвертая" => 3,
-            "5" or "пять" or "пятый" or "пятую" or "пятая" => 4,
+            "первый" or "первую" or "первая" or "первое" => 0,
+            "второй" or "вторую" or "вторая" or "второе" => 1,
+            "третий" or "третью" or "третья" or "третье" => 2,
+            "четвертый" or "четвертую" or "четвертая" or "четвертое" => 3,
+            "пятый" or "пятую" or "пятая" or "пятое" => 4,
+            _ when SpokenNumber.Read(key) is int number and >= 1 and <= 5 => number - 1,
             _ => -1
         };
     }

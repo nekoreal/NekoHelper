@@ -10,8 +10,13 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        app.Resources.MergedDictionaries.Add(new Controls());
+        var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.InitializeComponent();
+        if (args is ["mic", var preview])
+        {
+            CheckMicrophoneCard(preview);
+            return;
+        }
         var opacity = new Slider { Value = 1 };
         using var notices = new OverlayNotifications(opacity);
         var first = notices.BeginDownload("Название трека")!;
@@ -37,13 +42,7 @@ internal static class Program
             throw new InvalidOperationException("Close icon is off center");
         if (args.Length == 1)
         {
-            var render = new RenderTargetBitmap((int)Math.Ceiling(cards.ActualWidth * 2),
-                (int)Math.Ceiling(cards.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32);
-            render.Render(cards);
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(render));
-            using var output = File.Create(args[0]);
-            encoder.Save(output);
+            SavePreview(cards, args[0]);
         }
         close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (!first.Dismissed || cards.Children.Count != 2 || last.Card.Parent != cards || cancelled.Card.Parent is not null)
@@ -55,6 +54,48 @@ internal static class Program
         if (!last.Dismissed || window.IsVisible || cards.Children.Count != 0)
             throw new InvalidOperationException("Disabling notices failed to clear the window");
         Console.WriteLine("Notification layout, close, queue and cleanup OK");
+    }
+
+    private static void CheckMicrophoneCard(string file)
+    {
+        // Never show the main window. The microphone, tray and hotkeys start only on show.
+        var window = new MainWindow();
+        var slider = (Slider)window.FindName("VoiceBoost");
+        var label = (TextBlock)window.FindName("VoiceBoostLabel");
+        var card = (Border)((StackPanel)slider.Parent).Parent;
+        if (label.Text.Length == 0 || slider.Minimum != 0 || slider.Maximum != VoiceSignal.MaximumBoostDb)
+            throw new InvalidOperationException("The microphone setting is not initialized");
+        ((StackPanel)card.Parent).Children.Remove(card);
+        card.Margin = new Thickness(0);
+        var meter = (ProgressBar)window.FindName("VoiceLevel");
+        var panel = (DockPanel)meter.Parent;
+        panel.Visibility = Visibility.Visible;
+        meter.Value = -36;
+        panel.Children.OfType<TextBlock>().Last().Text = "−36 дБ";
+        var host = new Window
+        {
+            Content = card, Width = 430, SizeToContent = SizeToContent.Height, Opacity = 0,
+            ShowInTaskbar = false, ShowActivated = false, WindowStyle = WindowStyle.None,
+            FontSize = window.FontSize, FontFamily = window.FontFamily
+        };
+        host.Show();
+        host.UpdateLayout();
+        SavePreview(card, file);
+        if (slider.ActualWidth < 150 || meter.ActualWidth < 150)
+            throw new InvalidOperationException($"Microphone controls do not fit: {slider.ActualWidth}, {meter.ActualWidth}, {panel.Visibility}");
+        host.Close();
+        Console.WriteLine("Microphone settings layout OK");
+    }
+
+    private static void SavePreview(FrameworkElement element, string file)
+    {
+        var render = new RenderTargetBitmap((int)Math.Ceiling(element.ActualWidth * 2),
+            (int)Math.Ceiling(element.ActualHeight * 2), 192, 192, PixelFormats.Pbgra32);
+        render.Render(element);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(render));
+        using var output = File.Create(file);
+        encoder.Save(output);
     }
 
     private static System.Windows.Shapes.Path? FindIcon(DependencyObject node)

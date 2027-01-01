@@ -33,16 +33,17 @@ internal sealed class InstantReplay
     {
         if (string.IsNullOrWhiteSpace(argument))
             return 0;
-        var match = Regex.Match(CommandText.PhraseKey(argument),
-            @"^(?:(?:за|последние|последний|последнюю) )*([\p{L}\d ]+?)(?: (секунд[уы]?|сек|минут[уы]?|мин))?$");
-        if (!match.Success)
-            return null;
-        string amount = Regex.Replace(match.Groups[1].Value, @"\bдве\b", "два");
-        int? value = int.TryParse(amount, out int numeric) ? numeric : MusicCommand.ReadPercent(amount);
-        if (value is null or < 1 or > 600)
-            return null;
-        int seconds = match.Groups[2].Value.StartsWith("мин", StringComparison.Ordinal) ? value.Value * 60 : value.Value;
-        return seconds <= 600 ? seconds : null;
+        string amount = Regex.Replace(argument.Trim(), @"^(?:за\s+)?(?:последни[ейх]\s+|последнюю\s+)?",
+            "", RegexOptions.IgnoreCase).TrimEnd('.', ',', '!', '?', '…').TrimEnd();
+        int? seconds;
+        var clock = Regex.Match(amount, @"^([0-9]{1,2}):([0-5][0-9])$");
+        if (clock.Success)
+            seconds = int.Parse(clock.Groups[1].Value) * 60 + int.Parse(clock.Groups[2].Value);
+        else if (ReminderCommand.TryReadDuration(amount, out var duration, out string rest))
+            seconds = rest.Length == 0 ? (int)Math.Ceiling(duration.TotalSeconds) : null;
+        else
+            seconds = SpokenNumber.Read(amount);
+        return seconds is >= 1 and <= 600 ? seconds : null;
     }
 
     public async Task<string> SaveAsync(int seconds, CancellationToken token, bool waitForCurrentSegment = false)

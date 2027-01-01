@@ -146,6 +146,7 @@ public partial class MainWindow : Window
         NikaListeningPhrases.Text = string.Join(Environment.NewLine, CurrentListeningPhrases);
         ApplyWakePhrases();
         ConfigureSpeechPicker();
+        InitializeVoiceLevel();
         InitializeVoiceChoice();
         Loaded += (_, _) =>
         {
@@ -931,6 +932,7 @@ public partial class MainWindow : Window
     private async Task RestartVoiceAsync()
     {
         int generation = ++voiceGeneration;
+        voiceLevelTimer.Stop();
         StopListening();
         commandRecognizer = null;
         if (VoiceEnabled.IsChecked != true)
@@ -1004,8 +1006,10 @@ public partial class MainWindow : Window
             });
             input.Failed += error => Dispatcher.InvokeAsync(() => ReportVoiceError(generation, error));
             input.CollectCommandTiming = settings.CommandHistoryEnabled;
+            input.Signal.BoostDb = settings.VoiceBoostDb;
             input.Start();
             voice = input;
+            UpdateVoiceLevelTimer();
             settings = settings with { VoiceEnabled = true };
             SaveSettings();
             string wakeMode = input.DedicatedWakeActive ? "Жду голосового обращения." : "Распознаю всю речь.";
@@ -1025,12 +1029,10 @@ public partial class MainWindow : Window
 
     private string PreferKnownCommand(string first, IReadOnlyList<string> alternatives)
     {
-        if (request is null)
-            first = CommandText.PreferWakeTranscript(first, alternatives, activeWakePhrases);
-        // Only a competing launch can replace the primary transcript here. Avoid
-        // searching all configured scenarios for unrelated speech in the room.
         if (alternatives.Count == 0 || (alternatives.Count == 1 && alternatives[0] == first))
             return first;
+        if (request is null)
+            first = CommandText.PreferWakeTranscript(first, alternatives, activeWakePhrases);
         bool firstHasWake = TryStripVoiceWake(first, out string remainder);
         string primaryText = firstHasWake ? remainder : first;
         var primary = CommandText.Parse(primaryText);
@@ -1068,7 +1070,7 @@ public partial class MainWindow : Window
     private async void HandleTranscript(string text, bool final, byte[]? audio, IReadOnlyList<string> alternatives, VoiceCommandTiming? timing)
     {
         text = CommandText.CleanTranscript(text);
-        string addressedText = WithoutVoiceWake(text);
+        bool wake = TryStripVoiceWake(text, out string addressedText);
         if (final && IsShutdownCancellation(text))
         {
             notifications.Show(CancelScheduledShutdown(), new NoticeOptions());
@@ -1105,17 +1107,16 @@ public partial class MainWindow : Window
         }
         if (commandRecognition is not null || commandQueue is not null)
             return;
-        bool wake = TryStripVoiceWake(text, out string remainder);
         bool spokenWake = settings.VoiceWakeGreetingEnabled && NikaVoiceEnabled.IsChecked == true;
         if (wake)
         {
             if (!wakeUtterance)
             {
                 bool greeted = spokenWake && PlayVoiceWakeGreeting();
-                ShowRequest(focus: false, playSignal: remainder.Length == 0 && !greeted);
+                ShowRequest(focus: false, playSignal: addressedText.Length == 0 && !greeted);
             }
             wakeUtterance = true;
-            text = remainder;
+            text = addressedText;
         }
         if (voiceDeadline <= Environment.TickCount64 || request is null)
             return;
@@ -1139,7 +1140,9 @@ public partial class MainWindow : Window
         string initialText = text;
         bool verifyWake = voice?.DedicatedWakeActive != true && wakeUtterance && !wake;
         StopListening();
-        if (!verifyWake && CanUseTranscriptImmediately(text, alternatives, greeting))
+        // A single final transcript without a second decoder has nothing to rank.
+        // Leave application, game and library lookups to the command dispatcher.
+        if (!verifyWake && ((audio is null && alternatives.Count == 0) || CanUseTranscriptImmediately(text, alternatives, greeting)))
         {
             await SubmitWithTimingAsync(target, text, timing);
             return;
@@ -2290,6 +2293,7 @@ public partial class MainWindow : Window
         }
         CloseReplay();
         voiceGeneration++;
+        voiceLevelTimer.Stop();
         listenTimeout.Stop();
         voice?.Dispose();
         tray?.Dispose();

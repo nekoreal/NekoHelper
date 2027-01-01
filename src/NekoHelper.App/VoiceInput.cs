@@ -17,6 +17,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
 {
     private Model? model;
     private TinyAsr? tiny;
+    private volatile ShortNumberReply? numberReply;
     private VoskRecognizer? recognizer;
     private VoskRecognizer? wakeRecognizer;
     private bool commandListening;
@@ -36,6 +37,8 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
     public string[] UnsupportedWakePhrases { get; private set; } = [];
 
     public void SetCommandListening(bool value) => Volatile.Write(ref commandListening, value);
+    internal void SetNumberReply(Action<string>? onNumber) =>
+        numberReply = tiny is not null && onNumber is not null ? new ShortNumberReply(onNumber) : null;
     private readonly WaveInEvent microphone = new()
     {
         DeviceNumber = deviceNumber,
@@ -43,6 +46,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         BufferMilliseconds = 100
     };
     private readonly object gate = new();
+    internal VoiceSignal Signal { get; } = new();
     private bool disposed;
     private long ignoreAudioUntil;
     private string lastPartial = string.Empty;
@@ -211,6 +215,8 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
 
     internal void ProcessAudio(byte[] buffer, int length)
     {
+        numberReply?.Capture(buffer.AsSpan(0, length));
+        Signal.Process(buffer.AsSpan(0, length));
         if (wakeRecognizer is null)
         {
             ProcessCommandAudio(buffer, length);
@@ -221,7 +227,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
         if (processingCommands != listen)
         {
             processingCommands = listen;
-            ResetAudio();
+            ResetRecognizers();
         }
 
         if (processingCommands)
@@ -284,6 +290,8 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
             : tiny.Push(buffer.AsSpan(0, length)) is { } update
                 ? (update.Text, update.Final, Array.Empty<string>())
                 : (lastPartial, false, Array.Empty<string>());
+        if (tiny is not null && numberReply is { } reply)
+            reply.Push(tiny, buffer.AsSpan(0, length), text, final);
         if (collectTiming)
             recognitionTime += System.Diagnostics.Stopwatch.GetElapsedTime(started);
         else
@@ -317,6 +325,13 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
 
     internal void ResetAudio()
     {
+        Signal.Reset();
+        ResetRecognizers();
+    }
+
+    private void ResetRecognizers()
+    {
+        numberReply?.Reset();
         tiny?.Reset();
         recognizer?.Reset();
         wakeRecognizer?.Reset();
@@ -330,6 +345,7 @@ internal sealed class VoiceInput(string modelPath, int deviceNumber, string[]? w
 
     public void EndCommandListening()
     {
+        numberReply = null;
         Volatile.Write(ref commandListening, false);
         Volatile.Write(ref wakeListenUntil, 0);
     }

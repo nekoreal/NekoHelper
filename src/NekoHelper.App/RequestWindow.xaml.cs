@@ -13,7 +13,7 @@ public partial class RequestWindow : Window
     private bool closed;
     private TaskCompletionSource<int?>? volumeReply;
     internal bool AwaitingVolume => volumeReply is not null;
-    internal const string VolumePrompt = "Назови число от 0 до 100 или введи его и нажми Enter.";
+    internal const string VolumePrompt = "Повтори число от 0 до 100, например «пять процентов», или введи его и нажми Enter.";
 
     internal RequestWindow(Func<string, Task<string?>> execute, Func<string, IReadOnlyList<CommandSuggestion>> suggest)
     {

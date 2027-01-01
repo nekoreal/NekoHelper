@@ -9,8 +9,11 @@ internal sealed record ReminderCommand(TimeSpan Delay, string Text)
 
     private static readonly Regex ReminderAfterTime = new(
         @"^через\s+(?<duration>.+?)[\s,]+напомни\b[\s,:]*(?<text>.*)$", RegexOptions.IgnoreCase);
+    // Keep the original text after the last complete unit for the reminder itself.
     private static readonly Regex DurationPart = new(
-        @"\G\s*(?<amount>\d+(?:[.,]\d+)?|\p{L}+(?:\s+\p{L}+){0,2}?)\s+(?<unit>секунда|секунду|секунды|секунд|сек|минута|минуту|минуты|минут|мин|часа|часов|час|ч)\b",
+        @"\G(?:\A|(?:\s*,\s*|\s+)(?:и\s+)?)" +
+        @"(?:(?<amount>\d+[.,]\d+|(?:\d+|\p{L}+)(?:\s+(?:\d+|\p{L}+)){0,2}?)(?<half>\s+с\s+половиной)?(?:\s+|(?<=\d)))??" +
+        @"(?<unit>секунд[ауы]?|сек|минут[ауы]?|мин|часа|часов|час|ч)\b",
         RegexOptions.IgnoreCase);
 
     public static bool TryParse(string input, out ReminderCommand? reminder)
@@ -56,19 +59,23 @@ internal sealed record ReminderCommand(TimeSpan Delay, string Text)
 
         for (var part = DurationPart.Match(input); part.Success; part = part.NextMatch())
         {
-            string amount = CommandText.PhraseKey(part.Groups["amount"].Value);
-            double? quantity = double.TryParse(part.Groups["amount"].Value.Replace(',', '.'),
+            string unit = part.Groups["unit"].Value.ToLowerInvariant();
+            string amount = part.Groups["amount"].Value.ToLowerInvariant();
+            double? quantity = double.TryParse(amount.Replace(',', '.'),
                 NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double numeric) ? numeric : amount switch
             {
-                "одну" or "одна" => 1,
-                "две" => 2,
+                "" when unit is "час" or "минуту" or "минута" or "секунда" or "секунду" => 1,
                 "полтора" or "полторы" => 1.5,
-                _ => MusicCommand.ReadPercent(amount)
+                _ => SpokenNumber.Read(amount)
             };
             if (quantity is null)
                 break;
-
-            string unit = part.Groups["unit"].Value.ToLowerInvariant();
+            if (part.Groups["half"].Success)
+            {
+                if (quantity.Value % 1 != 0)
+                    break;
+                quantity += 0.5;
+            }
             seconds += quantity.Value * (unit.StartsWith('ч') ? 3600 : unit.StartsWith('м') ? 60 : 1);
             offset = part.Index + part.Length;
         }

@@ -3,16 +3,28 @@ using System.IO;
 using System.Text.Json;
 using NekoHelper.App;
 
-if (args.Length != 1 || args[0] is not ("vosk" or "wake" or "tiny" or "low" or "check" or "hints" or "hints-low"))
-    throw new ArgumentException("Expected vosk, wake, tiny, low, hints, hints-low or check.");
+if (args is ["numbers" or "numbers-low" or "numbers-vosk" or "numbers-check"])
+{
+    await NumberSpeech.Run(args[0]);
+    return;
+}
+
+if (args.Length != 1 || args[0] is not ("vosk" or "wake" or "tiny" or "low" or "check" or "hints" or "hints-low" or "quiet" or "quiet-low" or "quiet-off" or "quiet-low-off"))
+    throw new ArgumentException("Expected vosk, wake, tiny, low, hints, hints-low, quiet, quiet-off, quiet-low, quiet-low-off or check.");
 string variant = args[0];
 bool hints = variant is "hints" or "hints-low";
 bool tiny = hints || variant is "tiny" or "low";
 bool dedicated = variant == "wake";
 string folder = Path.GetFullPath("artifacts/asr-compare");
 var samples = JsonSerializer.Deserialize<Sample[]>(File.ReadAllText(Path.Combine(folder, "samples.json")))!;
+if (variant.StartsWith("quiet", StringComparison.Ordinal))
+{
+    await QuietSpeech.Run(folder, samples, variant.Contains("-low"), variant.EndsWith("-off", StringComparison.Ordinal) ? 0 : VoiceSignal.DefaultBoostDb);
+    return;
+}
 if (variant == "check")
 {
+    QuietSpeech.CheckSignal();
     await CheckContinuousInput();
     return;
 }
@@ -135,6 +147,7 @@ async Task CheckContinuousInput()
         string[]? context = mode == VoiceEngine.Vosk ? null : CommandText.DefaultWakePhrases.ToArray();
         // Exercise the audio buffer for hybrid modes even on machines without Whisper.
         using var stream = await VoiceInput.CreateAsync(directory ?? throw new FileNotFoundException(), -1, context, !onlyTiny, mode);
+        stream.Signal.BoostDb = restored.VoiceBoostDb;
         if (onlyTiny && stream.EngineName != "TinyASR")
             throw new InvalidOperationException($"Wrong engine for {mode}");
         var recognized = new List<string>();
